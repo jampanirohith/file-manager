@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- One flat system-style theme: clean white (light). Solid surfaces, one accent, no gradients or glass strokes, no blue. -->
+    <color name="uv_background">#F7F7F7</color>
+    <color name="uv_surface">#FFFFFF</color>
+    <color name="uv_surface_raised">#F0F0F0</color>
+    <color name="uv_surface_high">#E6E6E6</color>
+    <color name="uv_stage">#F0F0F0</color>
+    <color name="uv_pdf_backdrop">#E4E4E4</color>
+    <color name="uv_bar">#FFFFFF</color>
+    <color name="uv_glass_stroke">#14000000</color>
+    <color name="uv_glass_stroke_raised">#1F000000</color>
+    <color name="uv_hairline">#14000000</color>
+    <color name="uv_glass_top">#FFFFFFFF</color>
+    <color name="uv_glass_bottom">#FFFFFFFF</color>
+    <color name="uv_glass_top_raised">#FFFFFFFF</color>
+    <color name="uv_glass_bottom_raised">#FFFFFFFF</color>
+    <color name="uv_pill_fill">#0F000000</color>
+    <color name="uv_ripple">#1F000000</color>
+    <color name="uv_seek_rail">#2E000000</color>
+    <color name="uv_dialog_surface">#FFFFFFFF</color>
+    <color name="uv_menu_surface">#FFFFFFFF</color>
+    <color name="uv_primary">#7B3FCC</color>
+    <color name="uv_on_primary">#FFFFFF</color>
+    <color name="uv_primary_container">#EBDDFF</color>
+    <color name="uv_secondary">#00695C</color>
+    <color name="uv_on_secondary">#FFFFFF</color>
+    <color name="uv_secondary_container">#CFF5EE</color>
+    <color name="uv_tertiary">#8A4FD6</color>
+    <color name="uv_on_surface">#111111</color>
+    <color name="uv_on_surface_variant">#5C5C5C</color>
+    <color name="uv_on_surface_tertiary">#7A7A7A</color>
+    <color name="uv_outline">#BDBDBD</color>
+    <color name="uv_outline_variant">#E0E0E0</color>
+    <color name="uv_link">#00796B</color>
+    <color name="uv_selection">#4D7B3FCC</color>
+    <color name="uv_error">#B3261E</color>
+    <color name="uv_on_error">#FFFFFF</color>
+    <color name="uv_error_container">#FADAD6</color>
+    <color name="uv_on_error_container">#410E0B</color>
+    <color name="uv_gradient_start">#7B3FCC</color>
+    <color name="uv_gradient_end">#7B3FCC</color>
+    <color name="uv_code_gutter">#F0F0F0</color>
+    <color name="uv_table_header">#EDEDED</color>
+    <color name="uv_table_hit">#E4D3F7</color>
+    <color name="uv_quote">#807B3FCC</color>
+    <color name="uv_inline_code_bg">#1F7B3FCC</color>
+    <color name="uv_search_hit">#99FFD54F</color>
+
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

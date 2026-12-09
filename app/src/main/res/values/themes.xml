@@ -1,0 +1,89 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- One Material 3 DayNight base for every screen. Colours come from values/colors.xml (light)
+         and values-night/colors.xml (dark, Obsidian Glass); the user's Light / Dark / Follow system choice is applied
+         through AppCompatDelegate, so the same names resolve to the right palette everywhere. -->
+    <style name="Theme.UniversalViewer" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/uv_primary</item>
+        <item name="colorOnPrimary">@color/uv_on_primary</item>
+        <item name="colorPrimaryContainer">@color/uv_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/uv_on_surface</item>
+        <item name="colorSecondary">@color/uv_secondary</item>
+        <item name="colorOnSecondary">@color/uv_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/uv_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/uv_on_surface</item>
+        <item name="colorTertiary">@color/uv_tertiary</item>
+        <item name="colorOnTertiary">@color/uv_on_primary</item>
+
+        <item name="colorSurface">@color/uv_surface</item>
+        <item name="colorOnSurface">@color/uv_on_surface</item>
+        <item name="colorSurfaceVariant">@color/uv_surface_raised</item>
+        <item name="colorOnSurfaceVariant">@color/uv_on_surface_variant</item>
+        <item name="colorSurfaceDim">@color/uv_background</item>
+        <item name="colorSurfaceBright">@color/uv_surface_high</item>
+        <item name="colorSurfaceContainerLowest">@color/uv_background</item>
+        <item name="colorSurfaceContainerLow">@color/uv_surface</item>
+        <item name="colorSurfaceContainer">@color/uv_surface_raised</item>
+        <item name="colorSurfaceContainerHigh">@color/uv_surface_high</item>
+        <item name="colorSurfaceContainerHighest">@color/uv_surface_high</item>
+        <item name="colorSurfaceInverse">@color/uv_on_surface</item>
+        <item name="colorOnSurfaceInverse">@color/uv_on_secondary</item>
+        <item name="colorOutline">@color/uv_outline</item>
+        <item name="colorOutlineVariant">@color/uv_outline_variant</item>
+
+        <item name="colorError">@color/uv_error</item>
+        <item name="colorOnError">@color/uv_on_error</item>
+        <item name="colorErrorContainer">@color/uv_error_container</item>
+        <item name="colorOnErrorContainer">@color/uv_on_error_container</item>
+        <item name="colorControlActivated">@color/uv_primary</item>
+
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/uv_background</item>
+        <item name="android:colorBackground">@color/uv_background</item>
+        <!-- Bars are transparent: screens draw edge to edge and pad for the insets themselves. -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:colorAccent">@color/uv_primary</item>
+        <item name="android:textColorHighlight">@color/uv_selection</item>
+        <item name="android:textColorLink">@color/uv_link</item>
+        <!-- Platform AlertDialog.Builder(context) picks this up, so every dialog is glass. -->
+        <item name="android:alertDialogTheme">@style/Theme.UniversalViewer.Dialog</item>
+    </style>
+
+    <style name="Theme.UniversalViewer.Transparent" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+
+    <!-- Themed dialog. Light parent here; values-night swaps to the dark platform parent. values-v31 adds blur-behind on Android 12+. -->
+    <style name="Base.Theme.UniversalViewer.Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/uv_dialog_bg</item>
+        <item name="android:colorBackground">@color/uv_surface_raised</item>
+        <item name="android:colorAccent">@color/uv_primary</item>
+        <item name="android:colorControlActivated">@color/uv_primary</item>
+        <item name="android:colorControlNormal">@color/uv_on_surface_variant</item>
+        <item name="android:textColorPrimary">@color/uv_on_surface</item>
+        <item name="android:textColorSecondary">@color/uv_on_surface_variant</item>
+        <item name="android:textColorHint">@color/uv_on_surface_tertiary</item>
+        <item name="android:textColorHighlight">@color/uv_selection</item>
+        <item name="android:backgroundDimAmount">0.45</item>
+    </style>
+    <style name="Theme.UniversalViewer.Dialog" parent="Base.Theme.UniversalViewer.Dialog" />
+
+    <!-- Toolbar text -->
+    <style name="TextAppearance.Uv.ToolbarTitle" parent="@android:style/TextAppearance">
+        <item name="android:textSize">17sp</item>
+        <item name="android:textColor">@color/uv_on_surface</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+    </style>
+    <style name="TextAppearance.Uv.ToolbarSubtitle" parent="@android:style/TextAppearance">
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/uv_on_surface_variant</item>
+        <item name="android:fontFamily">sans-serif</item>
+    </style>
+</resources>

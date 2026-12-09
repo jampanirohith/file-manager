@@ -1,0 +1,4 @@
+<resources>
+    <item name="pdf_viewer_container" type="id" />
+    <item name="uv_more_button" type="id" />
+</resources>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Universal Viewer launcher foreground. Part of the Obsidian icon family. Everything stays inside the 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M38 23H58L76 41V79A6 6 0 0 1 70 85H38A6 6 0 0 1 32 79V29A6 6 0 0 1 38 23Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="54" android:startY="23" android:endX="70" android:endY="85">
+            <item android:offset="0" android:color="#E6D3FF"/><item android:offset="1" android:color="#BB86FC"/></gradient></aapt:attr>
+    </path>
+    <path android:pathData="M58 23L76 41H64A6 6 0 0 1 58 35Z" android:fillAlpha="0.42" android:fillColor="#FFFFFF"/>
+    <path android:pathData="M36 61C42 50 66 50 72 61C66 72 42 72 36 61Z" android:fillColor="#0B0B0B"/>
+    <path android:pathData="M47.5 61a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0 -13 0Z" android:fillColor="#F6EEFF"/>
+    <path android:pathData="M54.2 58.4a1.9 1.9 0 1 0 3.8 0a1.9 1.9 0 1 0 -3.8 0Z" android:fillColor="#0B0B0B"/>
+</vector>

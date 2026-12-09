@@ -1,0 +1,35 @@
+Third-party notices - File Viewer
+
+This file ships inside the app/ module and the same text is shown in the app. Update both when a dependency changes. It is a plain statement of what the app uses, not legal advice.
+
+
+Libraries used by the app
+
+- AndroidX (AppCompat, Core-KTX, RecyclerView, DocumentFile): Apache-2.0 (UI, theme, folder access)
+- Material Components for Android: Apache-2.0 (Theme components)
+- AndroidX Media3 (ExoPlayer, Session) 1.7.1: Apache-2.0 (Music playback, media session, notification)
+- LibVLC for Android (org.videolan.android:libvlc-all): LGPL-2.1-or-later (Video playback engine)
+- Kotlin standard library: Apache-2.0 (Language runtime)
+
+Everything else in the module (PDF structure reader, Markdown parser, JSON/CSV/XML/RTF/Office readers, archive policy, hex and large-text readers, code lexer) is original code written for this app.
+
+
+LibVLC (LGPL-2.1-or-later)
+
+File Viewer uses the LibVLC library for video. LibVLC is developed by VideoLAN and released under the GNU Lesser General Public License, version 2.1 or later. LibVLC is not "VLC media player" and this app is not affiliated with or endorsed by VideoLAN.
+
+What the licence asks of a distributor, and how this project stands:
+
+1. Notice. This file and the in-app screen state that LibVLC is used and under which licence.
+2. Source. The LibVLC source is available from VideoLAN: https://code.videolan.org/videolan/vlc-android and https://code.videolan.org/videolan/vlc (the exact tag matching the pinned AAR version). Keep a copy of, or a link to, the source for the version you ship.
+3. Replaceability. LibVLC ships as separate native shared libraries (libvlc.so, libc++_shared.so and plug-ins) loaded at run time, not statically merged into the app's own code. Keep it that way: do not statically link it, and do not use R8/obfuscation settings that would make replacing the libraries impossible.
+4. No endorsement or branding. The app uses its own name, icon and interface tokens. It does not use the VLC name as its product name, the traffic-cone icon or VLC's artwork.
+5. Bundled codecs. LibVLC includes FFmpeg and other decoders under their own LGPL-family terms. Patent licensing for video/audio codecs in your target markets is the distributor's responsibility.
+6. Check the exact build. Before release, open the AAR you pin (the libvlc-all version in app/build.gradle.kts) and confirm the licence text and plug-in list it contains, and that the Maven coordinate resolves. This was not possible in the environment this module was prepared in (no network access to Maven repositories).
+
+APK size and ABIs: LibVLC adds native libraries for every ABI it ships. app/build.gradle.kts keeps arm64-v8a, armeabi-v7a and x86_64 through ndk.abiFilters; remove ABIs you do not need, or publish as an Android App Bundle so each device only downloads its own.
+
+
+Android platform components
+
+PDF pages are drawn by the platform PdfRenderer; images are decoded by the platform ImageDecoder/BitmapFactory/BitmapRegionDecoder; HTML is shown in the platform WebView. These are part of Android, not bundled.

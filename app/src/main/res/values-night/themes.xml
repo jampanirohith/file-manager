@@ -1,0 +1,15 @@
+<resources>
+    <!-- Dark platform parent for dialogs; every colour still comes from values-night/colors.xml. -->
+    <style name="Base.Theme.UniversalViewer.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/uv_dialog_bg</item>
+        <item name="android:colorBackground">@color/uv_surface_raised</item>
+        <item name="android:colorAccent">@color/uv_primary</item>
+        <item name="android:colorControlActivated">@color/uv_primary</item>
+        <item name="android:colorControlNormal">@color/uv_on_surface_variant</item>
+        <item name="android:textColorPrimary">@color/uv_on_surface</item>
+        <item name="android:textColorSecondary">@color/uv_on_surface_variant</item>
+        <item name="android:textColorHint">@color/uv_on_surface_tertiary</item>
+        <item name="android:textColorHighlight">@color/uv_selection</item>
+        <item name="android:backgroundDimAmount">0.55</item>
+    </style>
+</resources>
