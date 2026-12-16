@@ -1,0 +1,43 @@
+package com.example.universalviewer.office
+
+import com.example.universalviewer.io.BytesRandomAccess
+import com.example.universalviewer.zip.ZipArchive
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * Developer aid, not an assertion: with OFFICE_HTML_DUMP=<dir> set, writes the HTML the viewer would load for every fixture so it can be
+ * opened in a desktop browser at phone width and inspected. Skipped in normal runs.
+ */
+class OfficeHtmlDumpTest {
+    @Test fun dumpFixtureHtml() {
+        val dir = System.getenv("OFFICE_HTML_DUMP")
+        assumeTrue("OFFICE_HTML_DUMP not set", !dir.isNullOrBlank())
+        val out = File(dir!!).also { it.mkdirs() }
+        val encoder = ImageEncoder { _, bytes -> if (bytes.size > 8) "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" else null }
+        val names = listOf("report.docx", "report_writer.docx", "report.odt", "sales.xlsx", "sales.ods", "deck.pptx", "deck_impress.pptx", "deck.odp")
+        for (name in names) {
+            val bytes = javaClass.getResourceAsStream("/office/$name")!!.use { it.readBytes() }
+            val zip = ZipArchive.open(BytesRandomAccess(bytes), maxEntries = 10_000)
+            val doc = OfficeEngine.open(ZipOfficePackage(zip), name.substringAfterLast('.'), encoder)
+            for (theme in listOf(OfficeTheme.LIGHT, OfficeTheme.DARK)) {
+                val t = if (theme === OfficeTheme.LIGHT) "light" else "dark"
+                when (doc.kind) {
+                    OfficeKind.DOCUMENT -> {
+                        File(out, "$name.page.$t.html").writeText(doc.html(0, OfficeLayout.PAGE, theme))
+                        File(out, "$name.reflow.$t.html").writeText(doc.html(0, OfficeLayout.ALT, theme))
+                    }
+                    OfficeKind.SLIDES -> {
+                        File(out, "$name.all.$t.html").writeText(doc.html(0, OfficeLayout.PAGE, theme))
+                        File(out, "$name.one.$t.html").writeText(doc.html(1.coerceAtMost(doc.unitCount - 1), OfficeLayout.ALT, theme))
+                    }
+                    OfficeKind.SHEETS -> {
+                        File(out, "$name.sheet.$t.html").writeText(doc.html(0, OfficeLayout.PAGE, theme))
+                        File(out, "$name.fit.$t.html").writeText(doc.html(0, OfficeLayout.ALT, theme))
+                    }
+                }
+            }
+        }
+    }
+}

@@ -226,7 +226,7 @@ class SheetPanel(private val activity: Activity, private val host: FrameLayout) 
             minimumHeight = dp(56)
             setPadding(dp(20), 0, dp(8), 0)
             addView(TextView(activity).apply { text = item.label; textSize = 15f; setTextColor(p.foreground) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(ViewerUi.chip(activity, "−") { item.onMinus(); render() }.apply { contentDescription = "Decrease ${item.label}"; minWidth = dp(44) })
+            addView(ViewerUi.chip(activity, "−") { item.onMinus(); render() }.apply { contentDescription = "Decrease ${item.label}"; minWidth = dp(48); minHeight = dp(48) })
             addView(TextView(activity).apply {
                 text = item.value()
                 textSize = 14f
@@ -234,9 +234,9 @@ class SheetPanel(private val activity: Activity, private val host: FrameLayout) 
                 setTextColor(p.foreground)
                 minWidth = dp(72)
             })
-            addView(ViewerUi.chip(activity, "+") { item.onPlus(); render() }.apply { contentDescription = "Increase ${item.label}"; minWidth = dp(44) })
+            addView(ViewerUi.chip(activity, "+") { item.onPlus(); render() }.apply { contentDescription = "Increase ${item.label}"; minWidth = dp(48); minHeight = dp(48) })
             item.onReset?.let { reset ->
-                addView(ViewerUi.chip(activity, "Reset") { reset(); render() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+                addView(ViewerUi.chip(activity, "Reset") { reset(); render() }.apply { minHeight = dp(48) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
             }
         }
     }

@@ -1,50 +1,55 @@
 package com.example.universalviewer
 
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
-import android.util.LruCache
+import android.view.ActionMode
 import android.view.Gravity
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.GridView
-import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.Toolbar
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.example.universalviewer.pdf.PdfDocView
 import com.example.universalviewer.pdf.PdfLink
 import com.example.universalviewer.pdf.PdfRect
 import com.example.universalviewer.pdf.PdfSession
 import com.example.universalviewer.pdf.PdfViewState
-import java.util.concurrent.Executors
-import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
  * The one PDF viewer. Pixels come from the platform PdfRenderer; text, search, selection and links come from the
- * app's own structure reader ([PdfSession]). Pages keep their true proportions; "Relative page sizes" is the
- * default layout, with "Fit width" and "Fit page" selectable. Search hits and selections are transient overlays:
- * nothing is ever written into the document.
+ * app's own structure reader ([PdfSession]). Search hits and selections are transient overlays: nothing is ever written
+ * into the document.
+ *
+ * Design: the document owns the screen. The only permanent chrome is a slim top bar (Back, file name, Search, More) that floats
+ * over the page area, so tapping the page to hide or show it never resizes the view or re-renders anything. While scrolling, a
+ * draggable handle on the right edge appears with a "3 / 25" label riding beside it, and both fade away. Zoom is a pinch or a
+ * double tap; there are no zoom buttons and no permanent percentage. Selecting text opens the system's floating Copy / Share /
+ * Select all toolbar with draggable handles. Pages are always as wide as the screen: there is no layout setting, no page-jump
+ * dialog, no thumbnail grid and no contents list. More holds the common file actions and Print.
+ *
+ * The first page appears as soon as the file is readable: the rest of the document's page sizes and the text layer are prepared
+ * in the background, and search says so while the text layer is still loading.
  */
 class PdfViewerActivity : AppCompatActivity() {
 
@@ -52,16 +57,10 @@ class PdfViewerActivity : AppCompatActivity() {
 
     private lateinit var fileUri: Uri
     private lateinit var fileName: String
-    private lateinit var contentFrame: FrameLayout
-    private lateinit var rootLayout: LinearLayout
-    private lateinit var dock: ViewerDock
-    private lateinit var normalGroup: LinearLayout
-    private lateinit var selectionGroup: LinearLayout
-    private lateinit var pageLabel: ViewerDock.Cell
-    private lateinit var layoutButton: ViewerDock.Cell
-    private lateinit var zoomOutButton: ViewerDock.Cell
-    private lateinit var zoomInButton: ViewerDock.Cell
-    private lateinit var hint: HintPill
+    private lateinit var frame: FrameLayout
+    private lateinit var stage: FrameLayout
+    private lateinit var chrome: LinearLayout
+    private lateinit var toolbar: Toolbar
     private lateinit var searchBar: LinearLayout
     private lateinit var searchInput: EditText
     private lateinit var searchCount: TextView
@@ -70,14 +69,12 @@ class PdfViewerActivity : AppCompatActivity() {
     private var docView: PdfDocView? = null
     private var session: PdfSession? = null
     @Volatile private var destroyed = false
-    private var opening = true
-    private var outline: PdfOutlineResult? = null
-    private var outlineLoading = false
-
-    private val thumbExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "uv-pdf-thumb").apply { isDaemon = true } }
-    private val thumbCache = object : LruCache<Int, Bitmap>(6 * 1024 * 1024) {
-        override fun sizeOf(key: Int, value: Bitmap) = value.byteCount
-    }
+    private var details: PdfOutlineResult? = null
+    private var detailsLoading = false
+    private var chromeVisible = true
+    private var selectionMode: ActionMode? = null
+    private val linkHistory = ArrayList<PdfViewState>()
+    private var inset = IntArray(4)   // left, top, right, bottom system bars
 
     // search
     private class Match(val page: Int, val rects: List<PdfRect>)
@@ -86,104 +83,93 @@ class PdfViewerActivity : AppCompatActivity() {
     private var currentMatch = -1
     private var searching = false
 
+    private fun dp(v: Int) = ViewerUtils.dp(this, v)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         fileUri = ViewerUtils.incomingUri(intent) ?: run { finish(); return }
         fileName = FileTypeDetector.getFileName(this, fileUri) ?: "document.pdf"
-        val dark = ViewerUtils.isDarkTheme(this)
 
         ViewerUi.edgeToEdge(this)
-        val root = ViewerUi.root(this, dark)
-        rootLayout = root
-        ViewerUi.padForSystemBars(root)
-        val toolbar = ViewerUi.toolbar(
+        val p = UvPalette.from(this)
+        frame = FrameLayout(this).apply { setBackgroundColor(p.pdfBackdrop) }
+        stage = FrameLayout(this)
+        frame.addView(stage, FrameLayout.LayoutParams(-1, -1))
+
+        toolbar = ViewerUi.toolbar(
             context = this,
             title = fileName,
-            dark = dark,
-            onBack = { finish() },
+            dark = ViewerUtils.isDarkTheme(this),
+            onBack = { BackPolicy.up(this) },
             onShare = { ViewerUtils.share(this, fileUri, fileName) },
-            onInfo = { ViewerUtils.showFileInfo(this, fileUri, pdfDetails()) },
+            onInfo = { showInfo() },
             onOpenWith = { ViewerUtils.openWithAnotherApp(this, fileUri, "application/pdf") },
             onSaveToDownloads = { ViewerUtils.saveToDownloads(this, fileUri, fileName) },
-            subtitle = ViewerUtils.subtitleFor(this, fileUri, fileName),
-            // Frequent PDF tools live in the persistent bottom dock; the overflow keeps file actions plus two PDF extras.
-            menu = listOf(
-                MenuAction("contents", "Contents", R.drawable.ic_list, subtitle = "Outline and bookmarks") { showContents() },
-                MenuAction("print", "Print", R.drawable.ic_print) { PdfContents.print(this, fileUri, fileName) }
-            ),
-            actions = emptyList()
+            menuProvider = { viewMenu() },
+            actions = listOf(ToolbarAction("Search", R.drawable.ic_search) { openSearch() })
         )
-        root.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewerUtils.dp(this, 56)))
+        buildSearchBar()
+        chrome = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(p.bar)
+            elevation = dp(2).toFloat()
+            addView(toolbar, LinearLayout.LayoutParams(-1, dp(TOOLBAR_DP)))
+            addView(searchBar, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        frame.addView(chrome, FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        buildFloatingViews()
+        setContentView(frame)
+        ViewCompat.setOnApplyWindowInsetsListener(frame) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            applyInsets(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(frame)
 
-        contentFrame = FrameLayout(this)
-        root.addView(contentFrame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        contentFrame.addView(ViewerUi.loadingScreen(this, "Opening PDF…"), matchParent())
+        BackPolicy.install(this,
+            BackLayer("search", { searchBar.visibility == View.VISIBLE }, { closeSearch() }),
+            BackLayer("selection", { docView?.hasSelection() == true }, { docView?.clearSelection() }),
+            BackLayer("link-history", { backChip.visibility == View.VISIBLE && linkHistory.isNotEmpty() }, { popLinkHistory() }))
 
-        buildOverlays()
-        setContentView(root)
+        startOpening()
+    }
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                when {
-                    docView?.hasSelection() == true -> docView?.clearSelection()
-                    searchBar.isShown -> closeSearch()
-                    else -> finish()
-                }
-            }
-        })
+    /** System bars are applied by hand so the page area can sit between them while the top bar floats over it. */
+    private fun applyInsets(left: Int, top: Int, right: Int, bottom: Int) {
+        inset = intArrayOf(left, top, right, bottom)
+        chrome.setPadding(left, top, right, 0)
+        (stage.layoutParams as FrameLayout.LayoutParams).setMargins(left, top, right, bottom)
+        stage.requestLayout()
+        (backChip.layoutParams as FrameLayout.LayoutParams).bottomMargin = bottom + dp(24)
+        backChip.requestLayout()
+    }
 
+    private fun startOpening() {
+        stage.removeAllViews()
+        docView = null
+        stage.addView(ViewerUi.loadingScreen(this, "Opening PDF…"), stateParams())
         Thread({
             val (opened, failure) = PdfSession.open(applicationContext, fileUri, fileName) { destroyed }
+            val size = FileTypeDetector.getSize(this, fileUri)
             mainHandler.post {
-                opening = false
                 if (destroyed || isFinishing) { opened?.close(); return@post }
-                if (opened != null) showDocument(opened) else showFailure(failure)
+                if (opened != null) showDocument(opened, size) else showFailure(failure)
             }
         }, "uv-pdf-open").start()
     }
 
-    private fun matchParent() = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    /** Loading and failure screens sit below the top bar; the document itself runs underneath it. */
+    private fun stateParams() = FrameLayout.LayoutParams(-1, -1).apply { topMargin = dp(TOOLBAR_DP) }
 
     // ---- building the surface -------------------------------------------------------------------------------
 
-    private fun buildOverlays() {
-        val dpv = { v: Int -> ViewerUtils.dp(this, v) }
-
-        // One unified dock: page status on the left, document controls on the right. No scrub bar: scrolling, the page
-        // pill (tap to jump) and the Pages grid cover navigation. Selecting text swaps the controls for Copy / Share / Done.
-        dock = ViewerDock(this)
-        normalGroup = dock.group()
-        selectionGroup = dock.group().apply { visibility = View.GONE }
-
-        pageLabel = dock.label(minWidthDp = 60, into = normalGroup, caption = "Page").apply {
-            contentDescription = "Current PDF page and total pages. Tap to go to a page."
-            setOnClickListener { goToPagePrompt() }
-        }
-        dock.button(R.drawable.ic_search, "Search", normalGroup) { openSearch() }
-        dock.button(R.drawable.ic_grid, "Pages", normalGroup) { showThumbnails() }
-        zoomOutButton = dock.button(R.drawable.ic_zoom_out, "Zoom out", normalGroup) { docView?.zoomBy(1f / 1.35f) }
-        zoomInButton = dock.button(R.drawable.ic_zoom_in, "Zoom in", normalGroup) { docView?.zoomBy(1.35f) }
-        layoutButton = dock.button(R.drawable.ic_fit_width, "Page layout", normalGroup, caption = "Layout") { cycleFit() }
-
-        selectionGroup.addView(TextView(this).apply {
-            text = "Text selected"
-            textSize = 13f
-            setTextColor(UvPalette.from(this@PdfViewerActivity).secondary)
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpv(10), 0, dpv(5), 0)
-        }, LinearLayout.LayoutParams(0, dpv(40), 1f))
-        dock.button(R.drawable.ic_copy, "Copy selected text", selectionGroup) { copySelection() }
-        dock.button(R.drawable.ic_share, "Share selected text", selectionGroup) { shareSelection() }
-        dock.button(R.drawable.ic_check, "Finish text selection", selectionGroup) { docView?.clearSelection() }
-
-        dock.view.visibility = View.GONE
-        dock.attachTo(rootLayout)
-
-        // search bar
+    private fun buildSearchBar() {
+        val p = UvPalette.from(this)
         searchInput = EditText(this).apply {
             hint = "Search in document"
-            setHintTextColor(ViewerUtils.TERTIARY)
-            setTextColor(ViewerUtils.FOREGROUND)
+            contentDescription = "Search in document"
+            setHintTextColor(p.tertiary)
+            setTextColor(p.foreground)
             textSize = 16f
             maxLines = 1
             inputType = InputType.TYPE_CLASS_TEXT
@@ -199,126 +185,131 @@ class PdfViewerActivity : AppCompatActivity() {
                 override fun afterTextChanged(s: Editable?) { if (s.isNullOrEmpty()) clearSearchResults() }
             })
         }
-        searchCount = TextView(this).apply { textSize = 13f; setTextColor(ViewerUtils.SECONDARY); setPadding(dpv(6), 0, dpv(6), 0); gravity = Gravity.CENTER }
-        val prev = ViewerUi.iconButton(this, R.drawable.ic_prev, "Previous match", sizeDp = 40, iconDp = 20) { stepMatch(-1) }
-        val next = ViewerUi.iconButton(this, R.drawable.ic_next, "Next match", sizeDp = 40, iconDp = 20) { stepMatch(1) }
-        val close = ViewerUi.iconButton(this, R.drawable.ic_back, "Close search", sizeDp = 40, iconDp = 20) { closeSearch() }
+        searchCount = TextView(this).apply { textSize = 13f; setTextColor(p.secondary); setPadding(dp(6), 0, dp(6), 0); gravity = Gravity.CENTER }
         searchBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ViewerUi.glassBackground(this@PdfViewerActivity, 22, raised = true)
-            setPadding(dpv(14), dpv(2), dpv(6), dpv(2))
-            addView(searchInput, LinearLayout.LayoutParams(0, dpv(44), 1f))
+            setPadding(dp(16), 0, dp(4), dp(4))
+            addView(searchInput, LinearLayout.LayoutParams(0, dp(48), 1f))
             addView(searchCount)
-            addView(prev); addView(next); addView(close)
+            addView(ViewerUi.iconButton(this@PdfViewerActivity, R.drawable.ic_prev, "Previous match", sizeDp = 48, iconDp = 24) { stepMatch(-1) })
+            addView(ViewerUi.iconButton(this@PdfViewerActivity, R.drawable.ic_next, "Next match", sizeDp = 48, iconDp = 24) { stepMatch(1) })
+            addView(ViewerUi.iconButton(this@PdfViewerActivity, R.drawable.ic_close, "Close search", sizeDp = 48, iconDp = 24) { closeSearch() })
             visibility = View.GONE
         }
-
-        // chip that returns from an internal link jump
-        backChip = ViewerUi.chip(this, "Back") { }.apply { visibility = View.GONE }
     }
 
-    private fun attachOverlays() {
-        val m = ViewerUtils.dp(this, 12)
-        contentFrame.addView(searchBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply { setMargins(m, m, m, 0) })
-        contentFrame.addView(backChip, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = m * 5 })
-        hint = HintPill(contentFrame, bottomMarginDp = 18)
+    private fun buildFloatingViews() {
+        // Appears for a few seconds after following an internal link; Back (or a tap) returns to where the reader was.
+        backChip = ViewerUi.chip(this, "Back") { popLinkHistory() }.apply { visibility = View.GONE; minHeight = dp(44); elevation = dp(4).toFloat() }
+        frame.addView(backChip, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(24) })
     }
 
-    private fun showDocument(s: PdfSession) {
+    private fun showDocument(s: PdfSession, sizeBytes: Long?) {
         session = s
+        val p = UvPalette.from(this)
+        toolbar.subtitle = buildString {
+            append("${s.pageCount} ${if (s.pageCount == 1) "page" else "pages"}")
+            if (sizeBytes != null && sizeBytes >= 0) append(" · ${ViewerUtils.formatSize(sizeBytes)}")
+        }
         val view = PdfDocView(this).apply {
-            pageBackdrop = UvPalette.from(this@PdfViewerActivity).pdfBackdrop
-            fit = PdfDocView.Fit.values()[ViewerStateStore.pdfFit(this@PdfViewerActivity)]
+            pageBackdrop = p.pdfBackdrop
+            thumbColor = (p.secondary and 0x00FFFFFF) or (0xB0 shl 24)
+            handleColor = p.accent
+            indicatorFill = p.menuSurface
+            indicatorText = p.foreground
+            contentInsetTop = dp(TOOLBAR_DP)
             attach(s)
             onPageChanged = { page -> onPageShown(page) }
             onLink = { link -> followLink(link) }
             onSelectionChanged = { _ ->
-                // A visual selection can legitimately contain only whitespace; use selection state, not trimmed text,
-                // so the action dock never disappears while the selection highlight is still present.
-                val active = docView?.hasSelection() == true
-                selectionGroup.visibility = if (active) View.VISIBLE else View.GONE
-                normalGroup.visibility = if (active) View.GONE else View.VISIBLE
+                // A visual selection can legitimately contain only whitespace; use selection state, not trimmed text.
+                updateSelectionMode(docView?.hasSelection() == true)
             }
-            onZoomChanged = { z -> onZoom(z) }
-            onTapEmpty = { /* The page/status dock is persistent; taps belong to document gestures. */ }
-            onNoTextLayer = { Toast.makeText(this@PdfViewerActivity, if (s.hasTextLayer) "No selectable text on this page" else "This PDF has no readable text layer", Toast.LENGTH_SHORT).show() }
+            onTapEmpty = { toggleChrome() }
+            onNoTextLayer = { Toast.makeText(this@PdfViewerActivity, noTextMessage(s), Toast.LENGTH_SHORT).show() }
             onRenderError = { /* a failed tile is retried by the next scroll; nothing to tell the user per tile */ }
         }
         docView = view
-        contentFrame.removeAllViews()
-        contentFrame.addView(view, matchParent())
-        attachOverlays()
-        dock.view.visibility = View.VISIBLE
-        syncLayoutButton()
-        onZoom(view.zoom)
-        setPageLabel(0)
+        stage.removeAllViews()
+        stage.addView(view, FrameLayout.LayoutParams(-1, -1))
         view.restore(ViewerStateStore.pdfView(this, fileUri).let { st ->
             PdfViewState(st.page.coerceIn(0, s.pageCount - 1), st.yFraction, st.xFraction, st.zoom)
         })
+        onPageShown(view.currentPage())
         view.requestFocus()
+        // The text layer is built in the background; reading never waits for it. Search finds out when it is ready.
+        s.onTextLayer { state -> mainHandler.post { if (!destroyed) onTextLayerChanged(state) } }
+    }
+
+    /** What to say about a page without selectable text, depending on whether the document's text layer exists at all. */
+    private fun noTextMessage(s: PdfSession): String = when (s.textLayer) {
+        PdfSession.TextLayer.READY -> "No selectable text on this page"
+        PdfSession.TextLayer.LOADING -> "Text is still being prepared; try again in a moment"
+        PdfSession.TextLayer.UNAVAILABLE -> "Text can't be selected in this PDF"
     }
 
     private fun showFailure(failure: PdfSession.Failure?) {
-        val message = when (failure?.kind) {
-            PdfSession.Kind.REVOKED -> "This app no longer has access to this file.\n\nOpen it again from your file manager or the app that shared it."
-            PdfSession.Kind.PASSWORD -> "This PDF is password-protected.\n\nThe built-in renderer can't open protected PDFs here. Open it with another app that supports passwords."
-            PdfSession.Kind.EMPTY -> "This PDF contains no pages."
-            PdfSession.Kind.TOO_LARGE -> failure.detail ?: "This PDF is too large to open from this source."
-            PdfSession.Kind.UNREADABLE -> "Couldn't read this file.\n\n${failure.detail ?: "The source did not provide it."}"
-            else -> "This PDF is damaged or uses a feature the built-in renderer can't read.${failure?.detail?.let { "\n\n$it" } ?: ""}"
+        val (title, message) = when (failure?.kind) {
+            PdfSession.Kind.REVOKED -> "Can't access this file" to "File Viewer no longer has access to it. Open it again from your file manager or the app that shared it."
+            PdfSession.Kind.PASSWORD -> "Password-protected" to "The built-in renderer can't open protected PDFs. Open it with an app that supports passwords."
+            PdfSession.Kind.EMPTY -> "Nothing to show" to "This PDF contains no pages."
+            PdfSession.Kind.TOO_LARGE -> "Too large to open" to (failure.detail ?: "This PDF is too large to open from this source.")
+            PdfSession.Kind.UNREADABLE -> "Couldn't read the file" to "The file couldn't be read. This can happen with cloud files or an unstable connection."
+            else -> "Can't display this PDF" to "The file is damaged or uses a feature the built-in renderer can't read."
         }
-        dock.view.visibility = View.GONE
-        contentFrame.removeAllViews()
-        contentFrame.addView(ViewerUi.errorScreen(this, message) { ViewerUtils.openWithAnotherApp(this, fileUri, "application/pdf") }, matchParent())
+        val actions = ArrayList<ViewerUi.ProblemAction>()
+        if (failure?.kind == PdfSession.Kind.UNREADABLE) actions += ViewerUi.ProblemAction("Try again", primary = true) { startOpening() }
+        actions += ViewerUi.ProblemAction("Open with another app", primary = actions.isEmpty()) {
+            ViewerUtils.openWithAnotherApp(this, fileUri, "application/pdf")
+        }
+        val details = failure?.let { "Reason: ${it.kind.name.lowercase()}${it.detail?.let { d -> "\n" + Redact.text(d) } ?: ""}" }
+        stage.removeAllViews()
+        stage.addView(ViewerUi.problemScreen(this, title, message, actions, details), stateParams())
+        setChromeVisible(true)
     }
 
-    // ---- page / zoom / layout -------------------------------------------------------------------------------
+    // ---- top-bar menu -----------------------------------------------------------------------------------------
 
-    private fun setPageLabel(page: Int) {
+    /** Print is the only PDF-specific action; everything else (share, open with, save, information) is common to every viewer. */
+    private fun viewMenu(): List<MenuAction> {
+        if (session == null) return emptyList()
+        return listOf(MenuAction("print", "Print", R.drawable.ic_print) { PdfContents.print(this, fileUri, fileName) })
+    }
+
+    // ---- chrome -----------------------------------------------------------------------------------------------------
+
+    private fun touchExploration(): Boolean =
+        (getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager)?.isTouchExplorationEnabled == true
+
+    private fun toggleChrome() {
+        if (searchBar.visibility == View.VISIBLE) return
+        setChromeVisible(!chromeVisible)
+    }
+
+    private fun setChromeVisible(visible: Boolean) {
+        // People using TalkBack can't tap an empty page to bring the bar back, so for them it never hides.
+        val target = visible || touchExploration()
+        if (target == chromeVisible && (chrome.visibility == View.VISIBLE) == target) return
+        chromeVisible = target
+        chrome.animate().cancel()
+        if (target) {
+            chrome.visibility = View.VISIBLE
+            chrome.animate().translationY(0f).alpha(1f).setDuration(160).start()
+        } else {
+            chrome.animate().translationY(-chrome.height.toFloat()).alpha(0f).setDuration(160)
+                .withEndAction { if (!chromeVisible) chrome.visibility = View.INVISIBLE }.start()
+        }
+    }
+
+    private fun onPageShown(page: Int) {
         val total = session?.pageCount ?: 0
-        pageLabel.setValue("${page + 1} / $total")
-    }
-
-    private fun onPageShown(page: Int) = setPageLabel(page)
-
-    private fun onZoom(zoom: Float) {
-        val view = docView
-        dock.setEnabled(zoomOutButton, view?.canZoomOut() == true)
-        dock.setEnabled(zoomInButton, view?.canZoomIn() == true)
-        if (view != null && Math.abs(zoom - 1f) > 0.001f) hint.show("${(zoom * 100).roundToInt()}%", 900)
-    }
-
-    private fun goToPagePrompt() {
-        val s = session ?: return
-        PdfContents.askPage(this, docView?.currentPage() ?: 0, s.pageCount) { docView?.scrollToPage(it) }
-    }
-
-    /** One tap changes the page layout: relative sizes, then fit width, then fit page, then round again. */
-    private fun cycleFit() {
-        val view = docView ?: return
-        val modes = PdfDocView.Fit.values()
-        val next = modes[(view.fit.ordinal + 1) % modes.size]
-        view.fit = next
-        ViewerStateStore.savePdfFit(this, next.ordinal)
-        syncLayoutButton()
-        onZoom(view.zoom)
-        hint.show(next.label)
-    }
-
-    private fun syncLayoutButton() {
-        val fit = docView?.fit ?: return
-        val icon = when (fit) {
-            PdfDocView.Fit.RELATIVE -> R.drawable.ic_page_relative
-            PdfDocView.Fit.WIDTH -> R.drawable.ic_fit_width
-            PdfDocView.Fit.PAGE -> R.drawable.ic_fit_page
-        }
-        layoutButton.setImageResource(icon)
-        layoutButton.contentDescription = "Page layout: ${fit.label}. Tap to change."
-        layoutButton.tooltipText = "Page layout: ${fit.label}"
+        docView?.contentDescription = "PDF document, page ${page + 1} of $total"
     }
 
     // ---- links ----------------------------------------------------------------------------------------------
+
+    private val hideBackChip = Runnable { backChip.visibility = View.GONE; linkHistory.clear() }
 
     private fun followLink(link: PdfLink) {
         val s = session ?: return
@@ -326,46 +317,65 @@ class PdfViewerActivity : AppCompatActivity() {
         if (uri != null) { LinkSupport.confirmAndOpen(this, uri); return }
         if (link.pageIndex in 0 until s.pageCount) {
             val view = docView ?: return
-            val before = view.state()
+            linkHistory.add(view.state())
+            if (linkHistory.size > MAX_LINK_HISTORY) linkHistory.removeAt(0)
             view.scrollToPage(link.pageIndex)
-            backChip.text = "← Back to page ${before.page + 1}"
-            backChip.setOnClickListener { view.restore(before); backChip.visibility = View.GONE }
-            backChip.visibility = View.VISIBLE
-            mainHandler.postDelayed({ backChip.visibility = View.GONE }, 7000)
+            showBackChip()
         }
     }
 
-    // ---- contents -------------------------------------------------------------------------------------------
+    private fun showBackChip() {
+        val before = linkHistory.lastOrNull() ?: return
+        backChip.text = "← Back to page ${before.page + 1}"
+        backChip.visibility = View.VISIBLE
+        mainHandler.removeCallbacks(hideBackChip)
+        mainHandler.postDelayed(hideBackChip, 7000)
+    }
 
-    private fun showContents() {
-        outline?.let { PdfContents.show(this, it) { page -> docView?.scrollToPage(page) }; return }
-        if (outlineLoading) return
-        outlineLoading = true
-        Thread({
-            val result = PdfContents.load(applicationContext, fileUri, null)
-            mainHandler.post {
-                outlineLoading = false
-                if (destroyed || isFinishing) return@post
-                outline = result
-                PdfContents.show(this, result) { page -> docView?.scrollToPage(page) }
-            }
-        }, "uv-pdf-outline").start()
+    private fun popLinkHistory() {
+        val before = linkHistory.removeLastOrNull() ?: run { backChip.visibility = View.GONE; return }
+        docView?.restore(before)
+        if (linkHistory.isEmpty()) { mainHandler.removeCallbacks(hideBackChip); backChip.visibility = View.GONE } else showBackChip()
     }
 
     // ---- search ---------------------------------------------------------------------------------------------
 
+    /** A query typed while the text layer was still loading; it runs the moment the layer is ready. */
+    private var pendingQuery: String? = null
+
     private fun openSearch() {
         val s = session ?: return
-        if (!s.hasTextLayer) {
-            Toast.makeText(this, "Search isn't available: this PDF is encrypted, damaged or has no readable text layer", Toast.LENGTH_LONG).show()
+        // Three different situations, three different messages: still loading (search opens and waits), unreadable structure
+        // (search cannot work at all), and - found out only by searching - a file with pages but no text (a scan).
+        if (s.textLayer == PdfSession.TextLayer.UNAVAILABLE) {
+            Toast.makeText(this, "Search isn't available for this PDF: its text can't be read (it may be protected or damaged)", Toast.LENGTH_LONG).show()
             return
         }
+        setChromeVisible(true)
         searchBar.visibility = View.VISIBLE
+        if (s.textLayer == PdfSession.TextLayer.LOADING) searchCount.text = "Preparing…"
         searchInput.requestFocus()
         (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.showSoftInput(searchInput, 0)
     }
 
+    private fun onTextLayerChanged(state: PdfSession.TextLayer) {
+        if (searchBar.visibility != View.VISIBLE) return
+        when (state) {
+            PdfSession.TextLayer.READY -> {
+                if (searchCount.text == "Preparing…") searchCount.text = ""
+                pendingQuery?.let { pendingQuery = null; runSearch(it) }
+            }
+            PdfSession.TextLayer.UNAVAILABLE -> {
+                pendingQuery = null
+                searchCount.text = "Unavailable"
+                Toast.makeText(this, "Search isn't available for this PDF: its text can't be read (it may be protected or damaged)", Toast.LENGTH_LONG).show()
+            }
+            PdfSession.TextLayer.LOADING -> Unit
+        }
+    }
+
     private fun closeSearch() {
+        pendingQuery = null
         searchToken++
         searching = false
         clearSearchResults()
@@ -391,7 +401,12 @@ class PdfViewerActivity : AppCompatActivity() {
         val s = session ?: return
         val query = raw.trim()
         clearSearchResults()
-        if (query.isEmpty()) return
+        if (query.isEmpty()) { pendingQuery = null; return }
+        when (s.textLayer) {
+            PdfSession.TextLayer.LOADING -> { pendingQuery = query; searchCount.text = "Preparing…"; return }
+            PdfSession.TextLayer.UNAVAILABLE -> { searchCount.text = "Unavailable"; return }
+            PdfSession.TextLayer.READY -> Unit
+        }
         val token = ++searchToken
         searching = true
         searchCount.text = "0 / …"
@@ -476,10 +491,56 @@ class PdfViewerActivity : AppCompatActivity() {
 
     // ---- selection ------------------------------------------------------------------------------------------
 
+    /** Selecting text opens the system's floating toolbar next to the words; leaving the selection closes it again. */
+    private fun updateSelectionMode(active: Boolean) {
+        val view = docView ?: return
+        if (active) {
+            val mode = selectionMode
+            if (mode == null) selectionMode = view.startActionMode(selectionCallback, ActionMode.TYPE_FLOATING)
+            else mode.invalidateContentRect()
+        } else {
+            val mode = selectionMode
+            selectionMode = null
+            mode?.finish()
+        }
+    }
+
+    private val selectionCallback = object : ActionMode.Callback2() {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            menu.add(Menu.NONE, MENU_COPY, 0, "Copy").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+            menu.add(Menu.NONE, MENU_SHARE, 1, "Share").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+            menu.add(Menu.NONE, MENU_SELECT_ALL, 2, "Select all").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            return true
+        }
+
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+            when (item.itemId) {
+                MENU_COPY -> { copySelection(); docView?.clearSelection() }
+                MENU_SHARE -> { shareSelection(); docView?.clearSelection() }
+                MENU_SELECT_ALL -> selectPageText()
+                else -> return false
+            }
+            return true
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode) {
+            if (selectionMode === mode) selectionMode = null
+            docView?.clearSelection()
+        }
+
+        override fun onGetContentRect(mode: ActionMode, view: View, outRect: android.graphics.Rect) {
+            val b = docView?.selectionBounds()
+            if (b != null) outRect.set(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt()) else outRect.set(0, 0, 1, 1)
+        }
+    }
+
     private fun copySelection() {
         val text = docView?.selectedText() ?: return
         (getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(ClipData.newPlainText("PDF text", text))
-        Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+        // Android 13+ confirms a copy itself.
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
     }
 
     private fun shareSelection() {
@@ -490,7 +551,7 @@ class PdfViewerActivity : AppCompatActivity() {
     private fun selectPageText(attempt: Int = 0) {
         val view = docView ?: return
         val s = session ?: return
-        if (!s.hasTextLayer) { Toast.makeText(this, "This PDF has no readable text layer", Toast.LENGTH_SHORT).show(); return }
+        if (!s.hasTextLayer) { Toast.makeText(this, noTextMessage(s), Toast.LENGTH_SHORT).show(); return }
         if (view.selectAllOnPage()) return
         val page = view.currentPage()
         if (view.isTextLoading(page) && attempt < 20) {
@@ -499,66 +560,6 @@ class PdfViewerActivity : AppCompatActivity() {
             return
         }
         Toast.makeText(this, if (view.isTextLoaded(page)) "No selectable text on this page" else "Text is still being prepared; try again shortly", Toast.LENGTH_SHORT).show()
-    }
-
-    // ---- thumbnails -----------------------------------------------------------------------------------------
-
-    private fun showThumbnails() {
-        val s = session ?: return
-        val dpv = { v: Int -> ViewerUtils.dp(this, v) }
-        val current = docView?.currentPage() ?: 0
-        val thumbW = dpv(104)
-        val grid = GridView(this).apply {
-            numColumns = GridView.AUTO_FIT
-            columnWidth = thumbW
-            horizontalSpacing = dpv(8)
-            verticalSpacing = dpv(10)
-            stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            setPadding(dpv(12), dpv(12), dpv(12), dpv(12))
-            clipToPadding = false
-        }
-        lateinit var dialog: AlertDialog
-        grid.adapter = object : BaseAdapter() {
-            override fun getCount() = s.pageCount
-            override fun getItem(position: Int) = position
-            override fun getItemId(position: Int) = position.toLong()
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val cell = (convertView as? LinearLayout) ?: LinearLayout(this@PdfViewerActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    addView(ImageView(this@PdfViewerActivity).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.WHITE) },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpv(140)))
-                    addView(TextView(this@PdfViewerActivity).apply { textSize = 12f; gravity = Gravity.CENTER; setPadding(0, dpv(4), 0, 0) })
-                }
-                val image = cell.getChildAt(0) as ImageView
-                val label = cell.getChildAt(1) as TextView
-                label.text = "${position + 1}"
-                label.setTextColor(if (position == current) ViewerUtils.ACCENT else ViewerUtils.SECONDARY)
-                image.tag = position
-                val cached = thumbCache.get(position)
-                image.setImageBitmap(cached)
-                if (cached == null) {
-                    thumbExecutor.execute {
-                        if (destroyed) return@execute
-                        val (pw, ph) = s.pageSize(position)
-                        // Bound both dimensions; unusual long-strip pages must not allocate a huge thumbnail bitmap.
-                        val scale = minOf((thumbW * 1.5f) / pw.coerceAtLeast(1f), dpv(180).toFloat() / ph.coerceAtLeast(1f))
-                        val bmp = try {
-                            s.renderRegion(position, scale, 0, 0, max(1, (pw * scale).roundToInt()), max(1, (ph * scale).roundToInt()))
-                        } catch (_: Throwable) { null }
-                        if (bmp != null) {
-                            thumbCache.put(position, bmp)
-                            mainHandler.post { if (image.tag == position) image.setImageBitmap(bmp) }
-                        }
-                    }
-                }
-                return cell
-            }
-        }
-        grid.setOnItemClickListener { _, _, position, _ -> dialog.dismiss(); docView?.scrollToPage(position) }
-        dialog = AlertDialog.Builder(this).setTitle("Pages").setView(grid).setNegativeButton("Close", null).create()
-        dialog.show()
-        grid.post { grid.setSelection(current) }
     }
 
     // ---- lifecycle ------------------------------------------------------------------------------------------
@@ -578,10 +579,9 @@ class PdfViewerActivity : AppCompatActivity() {
         destroyed = true
         searchToken++
         mainHandler.removeCallbacksAndMessages(null)
-        if (::hint.isInitialized) hint.release()
+        selectionMode?.finish()
+        selectionMode = null
         docView?.release()
-        thumbExecutor.shutdownNow()
-        thumbCache.evictAll()
         val s = session
         session = null
         if (s != null) Thread({ s.close() }, "uv-pdf-close").start()
@@ -590,11 +590,37 @@ class PdfViewerActivity : AppCompatActivity() {
 
     companion object {
         private const val MAX_MATCHES = 5000
+        private const val MAX_LINK_HISTORY = 20
+        private const val TOOLBAR_DP = 56
+        private const val MENU_COPY = 1
+        private const val MENU_SHARE = 2
+        private const val MENU_SELECT_ALL = 3
     }
 
-    /** Page count from the open document, plus title, author and version when the contents list has been read. */
+    /**
+     * File information: pages and size straight away; title, author and PDF version when the document's information could be read.
+     * Reading it is a small separate parse, done only when someone asks for the information (never while reading).
+     */
+    private fun showInfo() {
+        val loaded = details
+        if (loaded != null || detailsLoading || session == null) {
+            ViewerUtils.showFileInfo(this, fileUri, pdfDetails())
+            return
+        }
+        detailsLoading = true
+        Thread({
+            val result = try { PdfContents.load(applicationContext, fileUri, null) } catch (_: Throwable) { null }
+            mainHandler.post {
+                detailsLoading = false
+                if (destroyed || isFinishing) return@post
+                if (result != null) details = result
+                ViewerUtils.showFileInfo(this, fileUri, pdfDetails())
+            }
+        }, "uv-pdf-info").start()
+    }
+
     private fun pdfDetails(): String {
-        val info = (outline as? PdfOutlineResult.Ready)?.info
+        val info = (details as? PdfOutlineResult.Ready)?.info
         val pages = session?.pageCount?.takeIf { it > 0 } ?: info?.pageCount?.takeIf { it > 0 }
         return buildString {
             if (pages != null) append("Pages\n$pages\n\n")

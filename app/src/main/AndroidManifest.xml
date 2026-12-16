@@ -2,16 +2,30 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Network. Used by exactly one feature: the HTML viewer's opt-in "Allow online resources" (off by default, never saved,
+         asked each time). Every other viewer renders offline: the Office and SVG web views block network loads outright.
+         Declared explicitly so that feature works: the merged manifest otherwise carries only ACCESS_NETWORK_STATE. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <!-- Optional, user-granted: lets the viewer step through the other pictures in the folder of the one that was opened.
          Nothing is read until the user turns it on; every viewer works without it. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- "All files access", for the same optional feature only (neighbouring pictures of a lone photo). Release review: Google Play
+         limits this permission to apps whose core purpose needs it, so a store build should drop it and rely on the folder picker
+         ("Choose a folder") that already works without it. See README, "Permissions". -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Lets "All files access" open its own Settings page on Android 11+ (package visibility). -->
+    <queries>
+        <intent><action android:name="android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION" /></intent>
+        <intent><action android:name="android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION" /></intent>
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -23,14 +37,16 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.UniversalViewer"
-        android:enableOnBackInvokedCallback="true">
+        android:enableOnBackInvokedCallback="true"
+        tools:targetApi="33">
 
         <!-- Intentionally no MAIN/LAUNCHER filter: this app is an Open-with utility. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.UniversalViewer.Launch">
             <!-- Open with: any MIME type. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -61,24 +77,29 @@
             android:name=".ImageViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true"
             android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
         <activity
             android:name=".TextViewerActivity"
             android:exported="false"
-            android:documentLaunchMode="intoExisting" />
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true" />
         <activity
             android:name=".LargeTextActivity"
             android:exported="false"
-            android:documentLaunchMode="intoExisting" />
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true" />
         <activity
             android:name=".HtmlViewerActivity"
             android:exported="false"
-            android:documentLaunchMode="intoExisting" />
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true" />
         <activity
             android:name=".PdfViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true"
             android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density" />
         <activity
@@ -90,36 +111,48 @@
             android:name=".MediaViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize" />
         <activity
             android:name=".VideoViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true"
             android:supportsPictureInPicture="true"
             android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode" />
         <activity
             android:name=".ZipViewerActivity"
             android:exported="false"
-            android:documentLaunchMode="intoExisting" />
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true" />
+        <activity
+            android:name=".SevenZViewerActivity"
+            android:exported="false"
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true" />
         <activity
             android:name=".CbzViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize" />
         <activity
             android:name=".DocumentViewerActivity"
             android:exported="false"
-            android:documentLaunchMode="intoExisting" />
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true" />
         <activity
             android:name=".OfficeViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
-            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode" />
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
         <activity
             android:name=".HexViewerActivity"
             android:exported="false"
-            android:documentLaunchMode="intoExisting" />
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true" />
 
         <service
             android:name=".PlaybackService"

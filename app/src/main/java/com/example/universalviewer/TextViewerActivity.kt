@@ -1,6 +1,5 @@
 package com.example.universalviewer
 
-import android.app.AlertDialog
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -22,13 +21,12 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.core.view.doOnLayout
+import com.example.universalviewer.text.TextScale
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import kotlin.math.roundToInt
 
 /**
  * Text, code, Markdown, JSON and CSV/TSV.
@@ -38,7 +36,11 @@ import kotlin.math.roundToInt
  * - Large files: the first 8 MB are shown; a "Show end of file" action loads the last 8 MB with correct line
  *   numbers. Syntax colouring is skipped above 1 million characters so opening stays quick.
  * - The reading position is saved as a character offset, so it survives changes of text size and word wrap.
- * - Search is a bar under the toolbar with next/previous; Go to line/row is in the overflow menu.
+ * - Pinch resizes the text (75 %-300 % of the reader's baseline, see [TextScale]); there is no size menu. The reading anchor (the
+ *   first visible line and how far into it) is captured when the pinch starts and restored after every step.
+ * - Search is a bar under the toolbar with next/previous. The overflow menu holds only what applies to this file: the
+ *   Markdown / JSON / CSV view switch, Wrap text for code-style views, and Keep permanently for a temporary shared text.
+ *   Links are tappable in the text itself (they ask before opening); there is no generic "Open link" row.
  */
 class TextViewerActivity : AppCompatActivity() {
 
@@ -49,9 +51,13 @@ class TextViewerActivity : AppCompatActivity() {
         const val SEARCH_HIGHLIGHT = 0x66FFD54F
         const val MARKDOWN_RENDER_LIMIT = 800_000
         const val MARKDOWN_SIZE_BONUS = 1.5f
+        /** Above this many characters a re-layout per pinch step is too slow; the size is applied when the fingers lift. */
+        const val DEFER_SCALING_CHARS = 400_000
     }
 
+    private lateinit var frame: FrameLayout
     private lateinit var root: LinearLayout
+    private lateinit var sheet: SheetPanel
     private lateinit var toolbar: Toolbar
     private lateinit var content: FrameLayout
     private lateinit var noticeBar: LinearLayout
@@ -59,15 +65,11 @@ class TextViewerActivity : AppCompatActivity() {
     private lateinit var searchBar: LinearLayout
     private lateinit var searchInput: EditText
     private lateinit var searchCount: TextView
-    private lateinit var dock: ViewerDock
-    private lateinit var sizeLabel: ViewerDock.Cell
-    private lateinit var zoomOutButton: ViewerDock.Cell
-    private lateinit var zoomInButton: ViewerDock.Cell
-    private lateinit var wrapButton: ViewerDock.Cell
-    private lateinit var gotoButton: ViewerDock.Cell
-    private lateinit var modeButton: ViewerDock.Cell
     private lateinit var hint: HintPill
-    private var pinchSp = 0f
+    private var pinchAnchor: Anchor? = null
+
+    /** Where the reader is, independent of text size: the character offset of the top line and how far into that line the top edge is. */
+    private class Anchor(val offset: Int, val lineFraction: Float)
 
     private lateinit var uri: Uri
     private lateinit var fileName: String
@@ -81,7 +83,7 @@ class TextViewerActivity : AppCompatActivity() {
     private var tailMode = false
     private var firstLineNumber = 1
 
-    private var textSizeSp = 15f
+    private var textScale = TextScale.DEFAULT
     private var wordWrap = false
     private var markdownRendered = true
     private var rawView = false
@@ -107,7 +109,7 @@ class TextViewerActivity : AppCompatActivity() {
         fileName = FileTypeDetector.getFileName(this, uri) ?: "Text file"
         extension = FileTypeDetector.extensionOf(fileName)
         fileType = FileTypeDetector.detect(this, uri)
-        textSizeSp = ViewerStateStore.textSizeSp(this)
+        textScale = ViewerStateStore.textScale(this)
         wordWrap = ViewerStateStore.wordWrap(this)
         markdownRendered = ViewerStateStore.markdownRendered(this, uri)
         rawView = ViewerStateStore.rawView(this, uri)
@@ -119,15 +121,15 @@ class TextViewerActivity : AppCompatActivity() {
 
         toolbar = ViewerUi.toolbar(
             this, fileName, true,
-            onBack = { finish() },
+            onBack = { BackPolicy.up(this) },
             onShare = { ViewerUtils.share(this, uri, fileName) },
             onInfo = { ViewerUtils.showFileInfo(this, uri, textDetails()) },
             onOpenWith = { ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName)) },
             onSaveToDownloads = { ViewerUtils.saveToDownloads(this, uri, fileName) },
-            // Size, wrap, search, go-to and the format switch live in the bottom dock; the menu keeps only what is
-            // genuinely situational for this file.
-            menuProvider = { situationalMenu() },
-            subtitle = ViewerUtils.subtitleFor(this, uri, fileName)
+            // Search is the one icon in the bar; everything else this file can do is in the menu, built when it opens.
+            menuProvider = { viewerMenu() },
+            subtitle = ViewerUtils.subtitleFor(this, uri, fileName),
+            actions = listOf(ToolbarAction("Search", R.drawable.ic_search) { toggleSearchBar() })
         )
         root.addView(toolbar, LinearLayout.LayoutParams(-1, ViewerUtils.dp(this, 56)))
 
@@ -135,80 +137,57 @@ class TextViewerActivity : AppCompatActivity() {
         buildSearchBar()
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
-        buildDock()
-        hint = HintPill(content, bottomMarginDp = 14)
-        setContentView(root)
+        hint = HintPill(content, bottomMarginDp = 24)
+        // The sheet draws over the whole screen, so it lives beside the content column, not inside it.
+        frame = FrameLayout(this)
+        frame.addView(root, FrameLayout.LayoutParams(-1, -1))
+        sheet = SheetPanel(this, frame)
+        setContentView(frame)
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (searchBar.visibility == View.VISIBLE) toggleSearchBar() else finish()
-            }
-        })
+        BackPolicy.install(this,
+            BackLayer("sheet", { sheet.isShowing }, { sheet.pop() }),
+            BackLayer("search", { searchBar.visibility == View.VISIBLE }, { toggleSearchBar() }))
 
         content.addView(ViewerUi.loadingScreen(this, "Opening…"), ViewGroup.LayoutParams(-1, -1))
         loadHead()
     }
 
-    // ---- dock ---------------------------------------------------------------------------------------------
+    // ---- menu and display options -------------------------------------------------------------------------
 
-    private fun situationalMenu(): List<MenuAction> {
+    /** The text size in sp: the reader's baseline at the current scale. */
+    private fun sizeSp(): Float = TextScale.sp(TextScale.NORMAL_BASE_SP, textScale)
+
+    /**
+     * Only what applies to this file right now. A row is never shown when its action is unavailable: the view switch exists for
+     * Markdown, JSON and CSV; Wrap text only where lines can overflow (code-style views); Keep permanently only for a temporary
+     * shared text. Size is a pinch and links are tappable in the text, so neither has a row.
+     */
+    private fun viewerMenu(): List<MenuAction> {
         val out = ArrayList<MenuAction>()
+        if (loaded) switchRow()?.let { out += it }
+        if (loaded && textView is CodeTextView) {
+            out += MenuAction("wrap", "Wrap text", R.drawable.ic_wrap, subtitle = if (wordWrap) "On" else "Off") { toggleWrap() }
+        }
         if (SharedTextStore.isTemporary(this, uri)) out += MenuAction("keep", "Keep permanently", R.drawable.ic_keep, subtitle = "Stays in Downloads") {
             SharedTextStore.keepPermanently(this, uri)
             Toast.makeText(this, "This file will be kept in Downloads", Toast.LENGTH_SHORT).show()
         }
-        if (loaded && ShareNaming.extractUrls(rawText).isNotEmpty()) out += MenuAction("open_link", "Open link", R.drawable.ic_open, subtitle = "From the text") { openLinkFromText() }
         return out
     }
 
-    private fun buildDock() {
-        dock = ViewerDock(this)
-        zoomOutButton = dock.button(R.drawable.ic_zoom_out, "Smaller text", caption = "Smaller") { changeTextSize(-1f); showSizeHint() }
-        sizeLabel = dock.label(minWidthDp = 50, caption = "Size").apply {
-            contentDescription = "Text size. Tap to reset."
-            setOnClickListener { setTextSizeSp(15f); showSizeHint() }
-        }
-        zoomInButton = dock.button(R.drawable.ic_zoom_in, "Larger text", caption = "Larger") { changeTextSize(1f); showSizeHint() }
-        wrapButton = dock.button(R.drawable.ic_wrap, "Word wrap", caption = "Wrap") { toggleWrap() }
-        dock.button(R.drawable.ic_search, "Search") { toggleSearchBar() }
-        gotoButton = dock.button(R.drawable.ic_goto, "Go to line", caption = "Go to") { showGoTo() }
-        modeButton = dock.button(R.drawable.ic_code, "Switch view") { switchFormatView() }
-        dock.attachTo(root)
-        updateDock()
+    /** Markdown, JSON and CSV have two faces; the row names the one a tap switches to. */
+    private fun switchRow(): MenuAction? = when (fileType) {
+        FileType.MARKDOWN -> if (markdownRendered) MenuAction("view", "Show Markdown source", R.drawable.ic_code) { toggleMarkdown() }
+            else MenuAction("view", "Show rendered Markdown", R.drawable.ic_doc) { toggleMarkdown() }
+        FileType.JSON -> if (rawView) MenuAction("view", "Show formatted JSON", R.drawable.ic_list) { toggleRaw() }
+            else MenuAction("view", "Show raw JSON", R.drawable.ic_code) { toggleRaw() }
+        FileType.CSV -> if (rawView) MenuAction("view", "Show as table", R.drawable.ic_table) { toggleRaw() }
+            else MenuAction("view", "Show source", R.drawable.ic_code) { toggleRaw() }
+        else -> null
     }
 
     private fun showSizeHint() {
-        if (::hint.isInitialized) hint.show("Text size ${(textSizeSp / 15f * 100).roundToInt()}%", 900)
-    }
-
-    private fun updateDock() {
-        if (!::dock.isInitialized) return
-        val tableShown = tableView != null
-        val rendered = fileType == FileType.MARKDOWN && markdownRendered
-        sizeLabel.setValue("${(textSizeSp / 15f * 100).roundToInt()}%")
-        dock.setEnabled(zoomOutButton, textSizeSp > 10f + 0.01f)
-        dock.setEnabled(zoomInButton, textSizeSp < 30f - 0.01f)
-        wrapButton.visibility = if (tableShown || rendered) View.GONE else View.VISIBLE
-        dock.setActive(wrapButton, wordWrap)
-        gotoButton.visibility = if (rendered) View.GONE else View.VISIBLE
-        gotoButton.contentDescription = if (tableShown) "Go to row" else "Go to line"
-        val showMode = fileType == FileType.MARKDOWN || fileType == FileType.JSON || fileType == FileType.CSV
-        modeButton.visibility = if (showMode) View.VISIBLE else View.GONE
-        when (fileType) {
-            FileType.MARKDOWN -> { modeButton.setImageResource(if (markdownRendered) R.drawable.ic_code else R.drawable.ic_doc); modeButton.contentDescription = if (markdownRendered) "Show Markdown source" else "Show rendered Markdown"; modeButton.setCaption(if (markdownRendered) "Source" else "Rendered") }
-            FileType.JSON -> { modeButton.setImageResource(if (rawView) R.drawable.ic_list else R.drawable.ic_code); modeButton.contentDescription = if (rawView) "Show formatted JSON" else "Show raw JSON"; modeButton.setCaption(if (rawView) "Formatted" else "Raw") }
-            FileType.CSV -> { modeButton.setImageResource(if (rawView) R.drawable.ic_table else R.drawable.ic_code); modeButton.contentDescription = if (rawView) "Show table" else "Show source"; modeButton.setCaption(if (rawView) "Table" else "Source") }
-            else -> {}
-        }
-        modeButton.tooltipText = modeButton.contentDescription
-    }
-
-    private fun switchFormatView() {
-        when (fileType) {
-            FileType.MARKDOWN -> toggleMarkdown()
-            FileType.JSON, FileType.CSV -> toggleRaw()
-            else -> {}
-        }
+        if (::hint.isInitialized) hint.show("Text size ${TextScale.percent(textScale)}%", 900)
     }
 
     // ---- chrome -------------------------------------------------------------------------------------------
@@ -301,18 +280,11 @@ class TextViewerActivity : AppCompatActivity() {
             background = ViewerUi.glassBackground(this@TextViewerActivity, 16)
             setPadding(dp(14), 0, dp(4), 0)
             visibility = View.GONE
-            addView(searchInput, LinearLayout.LayoutParams(0, dp(44), 1f))
+            addView(searchInput, LinearLayout.LayoutParams(0, dp(48), 1f))
             addView(searchCount, LinearLayout.LayoutParams(-2, -2))
-            addView(ViewerUi.iconButton(this@TextViewerActivity, R.drawable.ic_prev, "Previous match", 40, 20) { step(false) })
-            addView(ViewerUi.iconButton(this@TextViewerActivity, R.drawable.ic_next, "Next match", 40, 20) { step(true) })
-            addView(TextView(this@TextViewerActivity).apply {
-                text = "✕"
-                textSize = 16f
-                gravity = Gravity.CENTER
-                setTextColor(ViewerUtils.FOREGROUND)
-                contentDescription = "Close search"
-                setOnClickListener { toggleSearchBar() }
-            }, LinearLayout.LayoutParams(dp(40), dp(40)))
+            addView(ViewerUi.iconButton(this@TextViewerActivity, R.drawable.ic_prev, "Previous match", 48, 20) { step(false) })
+            addView(ViewerUi.iconButton(this@TextViewerActivity, R.drawable.ic_next, "Next match", 48, 20) { step(true) })
+            addView(ViewerUi.iconButton(this@TextViewerActivity, R.drawable.ic_close, "Close search", 48, 20) { toggleSearchBar() })
         }
         root.addView(searchBar, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             setMargins(dp(12), dp(4), dp(12), dp(4))
@@ -406,11 +378,16 @@ class TextViewerActivity : AppCompatActivity() {
 
     private fun showFailure(e: Exception) {
         content.removeAllViews()
-        val reason = e.message?.takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty()
         content.addView(
-            ViewerUi.errorScreen(this, "Couldn't read this file.$reason") {
-                ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName))
-            },
+            ViewerUi.problemScreen(
+                this, "Couldn't read this file",
+                "The file may have been moved or deleted, or it is no longer shared with this app.",
+                listOf(
+                    ViewerUi.ProblemAction("Try again", primary = true) { reloadHead() },
+                    ViewerUi.ProblemAction("Open with another app") { ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName)) }
+                ),
+                details = "Reason: ${Redact.error(e)}\nFile: ${Redact.name(fileName)}"
+            ),
             ViewGroup.LayoutParams(-1, -1)
         )
     }
@@ -476,7 +453,6 @@ class TextViewerActivity : AppCompatActivity() {
 
         if (restore && tableView == null) restorePosition()
         if (searchBar.visibility == View.VISIBLE && searchInput.text.isNotEmpty()) startSearch(searchInput.text.toString())
-        updateDock()
     }
 
     private fun reloadHead() {
@@ -503,7 +479,7 @@ class TextViewerActivity : AppCompatActivity() {
     private fun buildPlain(text: String): View {
         val tv = TextView(this).apply {
             setTextColor(ViewerUtils.FOREGROUND)
-            textSize = textSizeSp
+            textSize = sizeSp()
             typeface = Typeface.MONOSPACE
             setLineSpacing(0f, 1.15f)
             setPadding(dp(18), dp(16), dp(18), dp(16))
@@ -520,10 +496,13 @@ class TextViewerActivity : AppCompatActivity() {
     private fun buildCode(text: String): View {
         val code = CodeTextView(this).apply {
             setTextColor(ViewerUtils.FOREGROUND)
-            textSize = textSizeSp
+            textSize = sizeSp()
             firstLineNumber = this@TextViewerActivity.firstLineNumber
             setPadding(dp(76), dp(14), dp(16), dp(14))
             if (text.length <= HIGHLIGHT_LIMIT_CHARS) setCode(text, if (fileType == FileType.JSON) "json" else extension, ViewerUtils.isDarkTheme(this@TextViewerActivity), fileName) else setPlain(text)
+            // URLs are tappable in place (they ask before opening), so no menu row is needed for them.
+            if (text.length <= LINKIFY_LIMIT_CHARS) (this.text as? Spannable)?.let { LinkSupport.addLinks(it) }
+            movementMethod = LinkSupport.SelectableLinks
             setHorizontallyScrolling(!wordWrap)
         }
         textView = code
@@ -544,7 +523,7 @@ class TextViewerActivity : AppCompatActivity() {
             return buildCode(text)
         }
         val document = com.example.universalviewer.md.MarkdownParser.parse(text)
-        val doc = MarkdownDocView(this, document, textSizeSp + MARKDOWN_SIZE_BONUS)
+        val doc = MarkdownDocView(this, document, sizeSp() + MARKDOWN_SIZE_BONUS)
         mdDoc = doc
         if (document.truncated) jsonNote = "Very long document: the rest is not shown. Switch to source to read everything."
         return verticalScroller(doc, wrapped = true)
@@ -560,12 +539,30 @@ class TextViewerActivity : AppCompatActivity() {
         return pinchable(scroll)
     }
 
-    /** Two-finger pinch resizes the text; the size is saved and shared with the dock buttons. */
-    private fun pinchable(view: View): View = PinchLayout(this, view) { factor ->
-        if (pinchSp <= 0f) pinchSp = textSizeSp
-        pinchSp = (pinchSp * factor).coerceIn(10f, 30f)
-        if (Math.abs(pinchSp - textSizeSp) >= 0.5f) setTextSizeSp(pinchSp.roundToInt().toFloat().let { if (it == textSizeSp) pinchSp else it })
+    /**
+     * Two-finger pinch resizes the text. The anchor is captured once when the pinch starts; every step re-applies it, so the
+     * same line stays at the same place however far the text grows. Very large texts are re-laid out once, when the fingers lift,
+     * and only the percentage follows the pinch meanwhile.
+     */
+    private fun pinchable(view: View): View = PinchLayout(this, view,
+        onBegin = { pinchAnchor = captureAnchor() },
+        onEnd = {
+            if (deferScaling() && pinchPending) { pinchPending = false; applyScale(textScale, pinchAnchor) }
+            pinchAnchor = null
+            ViewerStateStore.saveTextScale(this, textScale)
+        }
+    ) { factor ->
+        val next = TextScale.next(textScale, factor)
+        if (TextScale.isMeaningful(textScale, next)) {
+            textScale = next
+            showSizeHint()
+            if (deferScaling()) pinchPending = true else applyScale(next, pinchAnchor)
+        }
     }
+
+    private var pinchPending = false
+
+    private fun deferScaling(): Boolean = rawText.length > DEFER_SCALING_CHARS
 
     private fun buildCsv(text: String): View {
         val delimiter = CsvParser.detectDelimiter(text.take(16 * 1024), extension)
@@ -573,7 +570,7 @@ class TextViewerActivity : AppCompatActivity() {
         if (rows.isEmpty()) return ViewerUi.messageView(this, "This file has no rows.", true)
         val table = TableView(this)
         table.setData(rows, CsvParser.looksLikeHeader(rows))
-        table.setTextSizeSp(textSizeSp)
+        table.setTextSizeSp(sizeSp())
         tableView = table
         val ragged = CsvParser.raggedRows(rows)
         jsonNote = when {
@@ -595,24 +592,42 @@ class TextViewerActivity : AppCompatActivity() {
         return layout.getLineStart(layout.getLineForVertical(y))
     }
 
-    private fun scrollToOffset(offset: Int, anchorFraction: Float = 0f) {
+    /** The reading anchor right now: top line's offset and how far into that line the top edge sits. */
+    private fun captureAnchor(): Anchor {
+        val offset = currentTopOffset()
+        val tv = textView
+        val sc = scroller
+        val layout = tv?.layout
+        if (mdDoc != null || tv == null || sc == null || layout == null) return Anchor(offset, 0f)
+        val y = (sc.scrollY - tv.paddingTop).coerceAtLeast(0)
+        val line = layout.getLineForVertical(y)
+        val height = (layout.getLineBottom(line) - layout.getLineTop(line)).coerceAtLeast(1)
+        return Anchor(offset, ((y - layout.getLineTop(line)).toFloat() / height).coerceIn(0f, 1f))
+    }
+
+    /**
+     * Scrolls so that [offset] sits [anchorFraction] of the way down the screen. Runs in the layout pass that follows a size
+     * change, before the next frame is drawn, so a pinch never shows the text jumping to the top and back.
+     */
+    private fun scrollToOffset(offset: Int, anchorFraction: Float = 0f, lineFraction: Float = 0f) {
         mdDoc?.let { doc ->
             val sc = scroller ?: return
-            doc.doOnLayout { sc.post {
+            doc.doOnLayout {
                 val y = doc.yOfOffset(offset.coerceIn(0, doc.plainText.length))
                 if (y >= 0) sc.scrollTo(0, (y - (sc.height * anchorFraction).toInt()).coerceAtLeast(0))
-            } }
+            }
             return
         }
         val tv = textView ?: return
         val sc = scroller ?: return
-        tv.doOnLayout { sc.post {
-            val layout = tv.layout ?: return@post
+        tv.doOnLayout {
+            val layout = tv.layout ?: return@doOnLayout
             val safe = offset.coerceIn(0, (tv.text?.length ?: 0))
             val line = layout.getLineForOffset(safe)
-            val y = layout.getLineTop(line) + tv.paddingTop - (sc.height * anchorFraction).toInt()
+            val lineHeight = layout.getLineBottom(line) - layout.getLineTop(line)
+            val y = layout.getLineTop(line) + tv.paddingTop + (lineHeight * lineFraction).toInt() - (sc.height * anchorFraction).toInt()
             sc.scrollTo(0, y.coerceAtLeast(0))
-        } }
+        }
     }
 
     private fun restorePosition() {
@@ -627,20 +642,14 @@ class TextViewerActivity : AppCompatActivity() {
 
     // ---- preferences --------------------------------------------------------------------------------------
 
-    private fun changeTextSize(delta: Float) = setTextSizeSp(textSizeSp + delta)
-
-    private fun setTextSizeSp(sp: Float) {
-        val next = sp.coerceIn(10f, 30f)
-        if (Math.abs(next - textSizeSp) < 0.01f) { updateDock(); return }
-        val keep = currentTopOffset()
-        textSizeSp = next
-        pinchSp = next
-        ViewerStateStore.saveTextSizeSp(this, textSizeSp)
-        mdDoc?.setBaseSize(textSizeSp + MARKDOWN_SIZE_BONUS)
-        textView?.textSize = textSizeSp
-        tableView?.setTextSizeSp(textSizeSp)
-        scrollToOffset(keep)
-        updateDock()
+    /** Applies [scale] to whatever is on screen and puts the reading anchor back. */
+    private fun applyScale(scale: Float, anchor: Anchor?) {
+        val keep = anchor ?: captureAnchor()
+        val sp = TextScale.sp(TextScale.NORMAL_BASE_SP, scale)
+        mdDoc?.setBaseSize(sp + MARKDOWN_SIZE_BONUS)
+        textView?.textSize = sp
+        tableView?.setTextSizeSp(sp)
+        if (tableView == null) scrollToOffset(keep.offset, lineFraction = keep.lineFraction)
     }
 
     private fun toggleWrap() {
@@ -650,7 +659,7 @@ class TextViewerActivity : AppCompatActivity() {
         ViewerStateStore.saveWordWrap(this, wordWrap)
         render(restore = false)
         scrollToOffset(keep)
-        hint.show(if (wordWrap) "Word wrap on" else "Word wrap off")
+        hint.show(if (wordWrap) "Wrap text on" else "Wrap text off")
     }
 
     private fun toggleRaw() {
@@ -771,76 +780,6 @@ class TextViewerActivity : AppCompatActivity() {
         searchCount.text = if (count >= 99_999) "$position/99999+" else "$position/$count"
     }
 
-    // ---- go to --------------------------------------------------------------------------------------------
-
-    private fun showGoTo() {
-        val table = tableView
-        if (table == null && (textView == null || (fileType == FileType.MARKDOWN && markdownRendered))) {
-            Toast.makeText(this, "Switch to source view to go to a line", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val input = EditText(this).apply {
-            hint = if (table != null) "Row number" else "Line number"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setSingleLine(true)
-            setTextColor(ViewerUtils.FOREGROUND)
-            setHintTextColor(ViewerUtils.TERTIARY)
-        }
-        val frame = FrameLayout(this).apply {
-            setPadding(dp(24), dp(8), dp(24), 0)
-            addView(input, ViewGroup.LayoutParams(-1, -2))
-        }
-        AlertDialog.Builder(this)
-            .setTitle(if (table != null) "Go to row" else "Go to line")
-            .setView(frame)
-            .setPositiveButton("Go") { _, _ ->
-                val number = input.text.toString().trim().toIntOrNull() ?: return@setPositiveButton
-                if (table != null) table.scrollToRow(number - 1) else goToLine(number)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun goToLine(number: Int) {
-        val text = rawText.let { textView?.text?.toString() ?: it }
-        val index = number - firstLineNumber
-        if (index < 0) {
-            Toast.makeText(this, "This view starts at line $firstLineNumber", Toast.LENGTH_SHORT).show()
-            return
-        }
-        var offset = 0
-        var line = 0
-        while (line < index) {
-            val next = text.indexOf('\n', offset)
-            if (next < 0) {
-                Toast.makeText(this, "The file has fewer lines than that", Toast.LENGTH_SHORT).show()
-                scrollToOffset(text.length)
-                return
-            }
-            offset = next + 1
-            line++
-        }
-        scrollToOffset(offset)
-    }
-
-    // ---- links --------------------------------------------------------------------------------------------
-
-    private fun openLinkFromText() {
-        val urls = ShareNaming.extractUrls(rawText)
-        when {
-            urls.isEmpty() -> Toast.makeText(this, "No link found in this file", Toast.LENGTH_SHORT).show()
-            urls.size == 1 -> LinkSupport.confirmAndOpen(this, urls[0])
-            else -> {
-                val shown = urls.take(20)
-                AlertDialog.Builder(this)
-                    .setTitle("Open which link?")
-                    .setItems(shown.toTypedArray()) { _, which -> LinkSupport.confirmAndOpen(this, shown[which]) }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
-        }
-    }
-
     // ---- lifecycle ----------------------------------------------------------------------------------------
 
     override fun onPause() {
@@ -849,6 +788,7 @@ class TextViewerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::sheet.isInitialized) sheet.dismiss()
         textView = null
         mdDoc = null
         scroller = null

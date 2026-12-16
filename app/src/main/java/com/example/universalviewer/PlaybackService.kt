@@ -14,6 +14,7 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.example.universalviewer.util.SleepTimer
 import com.google.common.util.concurrent.Futures
@@ -109,7 +110,7 @@ class PlaybackService : MediaSessionService() {
             when (customCommand.customAction) {
                 SleepTimer.ACTION_SET -> setSleep(args.getInt(SleepTimer.KEY_MINUTES, 0))
                 SleepTimer.ACTION_QUERY -> {}
-                else -> return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
+                else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, sleepState()))
         }

@@ -47,7 +47,7 @@ object CsvParser {
             row = ArrayList()
         }
         // Skip a UTF-8 BOM that survived decoding.
-        if (n > 0 && source[0] == '﻿') i = 1
+        if (n > 0 && source[0] == '\uFEFF') i = 1
         while (i < n && rows.size < maxRows) {
             val c = source[i]
             when {

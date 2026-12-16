@@ -88,7 +88,7 @@ class XNode(val name: String) {
             while (true) {
                 when (p.next()) {
                     XmlPull.Event.START -> {
-                        if (++count > MAX_NODES) throw java.io.IOException("This document part is too large to display.")
+                        if (++count > MAX_NODES) throw OfficeEngine.TooLarge("This document part is too large to display.")
                         val n = XNode(p.name)
                         if (p.attributeCount > 0) {
                             val arr = Array(p.attributeCount * 2) { "" }
@@ -101,7 +101,7 @@ class XNode(val name: String) {
                     XmlPull.Event.END -> if (stack.size > 1) stack.removeAt(stack.size - 1)
                     XmlPull.Event.TEXT -> {
                         if (p.text.isNotEmpty() && stack.size > 1) {
-                            if (++count > MAX_NODES) throw java.io.IOException("This document part is too large to display.")
+                            if (++count > MAX_NODES) throw OfficeEngine.TooLarge("This document part is too large to display.")
                             val t = XNode("#text"); t.text = p.text
                             stack.last().children.add(t)
                         }

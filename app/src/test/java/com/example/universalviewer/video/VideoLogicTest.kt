@@ -85,3 +85,46 @@ class VideoLogicTest {
         assertTrue(ana.first > 12_500)
     }
 }
+
+class VideoGestureAndAspectTest {
+    private val slop = 48f
+
+    @Test fun nothingHappensUntilTheFingerHasMovedPastTheSlop() {
+        assertEquals(VideoLogic.DragAxis.UNDECIDED, VideoLogic.decideAxis(10f, 30f, slop))
+        assertEquals(VideoLogic.DragAxis.UNDECIDED, VideoLogic.decideAxis(0f, 0f, slop))
+    }
+
+    @Test fun aVerticalSwipeWithASidewaysStartStaysVertical() {
+        // The first noisy pixels lean sideways, but the gesture as a whole is vertical: it must never become a seek.
+        assertEquals(VideoLogic.DragAxis.VERTICAL, VideoLogic.decideAxis(20f, 120f, slop))
+        assertEquals(VideoLogic.DragAxis.VERTICAL, VideoLogic.decideAxis(-30f, -140f, slop))
+    }
+
+    @Test fun aSidewaysDragScrubs() {
+        assertEquals(VideoLogic.DragAxis.HORIZONTAL, VideoLogic.decideAxis(150f, 40f, slop))
+        assertEquals(VideoLogic.DragAxis.HORIZONTAL, VideoLogic.decideAxis(-200f, 10f, slop))
+    }
+
+    @Test fun aDiagonalWobbleDoesNothingUntilItBecomesClear() {
+        assertEquals(VideoLogic.DragAxis.UNDECIDED, VideoLogic.decideAxis(100f, 95f, slop))
+        assertEquals(VideoLogic.DragAxis.HORIZONTAL, VideoLogic.decideAxis(180f, 95f, slop))
+    }
+
+    @Test fun scrubSpanScalesWithDurationWithinLimits() {
+        assertEquals(90_000L, VideoLogic.scrubSpanMs(0L))
+        assertEquals(30_000L, VideoLogic.scrubSpanMs(60_000L))          // short clip: never crawls below 30 s per width
+        assertEquals(180_000L, VideoLogic.scrubSpanMs(3L * 3600_000L))  // long film: capped at 3 min per width
+        assertEquals(60_000L, VideoLogic.scrubSpanMs(300_000L))
+    }
+
+    @Test fun onlyFitAndFillAreOffered() {
+        assertEquals(listOf(VideoLogic.AspectMode.FIT, VideoLogic.AspectMode.FILL_CROP), VideoLogic.AspectMode.values().toList())
+    }
+
+    @Test fun aSavedStretchOrFixedRatioFallsBackToFit() {
+        // Older versions stored ordinals 2..5 for Stretch, 16:9, 4:3 and Original size.
+        for (old in 2..5) assertEquals(VideoLogic.AspectMode.FIT, VideoLogic.AspectMode.of(old))
+        assertEquals(VideoLogic.AspectMode.FIT, VideoLogic.AspectMode.of(-1))
+        assertEquals(VideoLogic.AspectMode.FILL_CROP, VideoLogic.AspectMode.of(1))
+    }
+}

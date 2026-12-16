@@ -85,7 +85,7 @@ class HexViewerActivity : AppCompatActivity() {
             ViewerUi.toolbar(
                 this, fileName, dark,
                 subtitle = ViewerUtils.subtitleFor(this, uri, fileName),
-                onBack = { finish() },
+                onBack = { BackPolicy.up(this) },
                 onShare = { ViewerUtils.share(this, uri, fileName) },
                 onInfo = { ViewerUtils.showFileInfo(this, uri) },
                 onOpenWith = { ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName)) },
@@ -145,7 +145,7 @@ class HexViewerActivity : AppCompatActivity() {
             addView(ViewerUi.chip(this@HexViewerActivity, "⏭") { loadPage(HexTools.alignDown(size - 1, PAGE_BYTES), -1) }.apply { contentDescription = "Last page" })
         }
         root.addView(status, LinearLayout.LayoutParams(-1, -2))
-        root.addView(scrub, LinearLayout.LayoutParams(-1, dp(36)).apply { setMargins(dp(8), 0, dp(8), 0) })
+        root.addView(scrub, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(dp(8), 0, dp(8), 0) })
         root.addView(controls, LinearLayout.LayoutParams(-1, -2))
         setContentView(root)
 
@@ -164,7 +164,7 @@ class HexViewerActivity : AppCompatActivity() {
                     loadPage(start, -1)
                 }
             } catch (e: Exception) {
-                runOnUiThread { textView.text = "Couldn't read this file.\n${e.message ?: ""}" }
+                runOnUiThread { textView.text = "Couldn't read this file. It may have been moved or deleted, or it is no longer shared with this app." }
             }
         }
     }
@@ -198,7 +198,7 @@ class HexViewerActivity : AppCompatActivity() {
                     showRows(rows, hitAt)
                 }
             } catch (e: Exception) {
-                runOnUiThread { if (!closed) textView.text = "Couldn't read this part of the file.\n${e.message ?: ""}" }
+                runOnUiThread { if (!closed) textView.text = "Couldn't read this part of the file. Try going back and opening it again." }
             }
         }
     }
@@ -289,8 +289,8 @@ class HexViewerActivity : AppCompatActivity() {
             visibility = View.GONE
             addView(searchInput, LinearLayout.LayoutParams(0, dp(44), 1f))
             addView(searchState, LinearLayout.LayoutParams(-2, -2))
-            addView(ViewerUi.iconButton(this@HexViewerActivity, R.drawable.ic_prev, "Previous match", 40, 20) { search(forward = false, fromHit = true) })
-            addView(ViewerUi.iconButton(this@HexViewerActivity, R.drawable.ic_next, "Next match", 40, 20) { search(forward = true, fromHit = true) })
+            addView(ViewerUi.iconButton(this@HexViewerActivity, R.drawable.ic_prev, "Previous match", 48, 20) { search(forward = false, fromHit = true) })
+            addView(ViewerUi.iconButton(this@HexViewerActivity, R.drawable.ic_next, "Next match", 48, 20) { search(forward = true, fromHit = true) })
         }
         root.addView(searchBar, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
     }

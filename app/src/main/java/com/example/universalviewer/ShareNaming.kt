@@ -108,4 +108,25 @@ object TempShareRecords {
 
     fun expired(lines: Collection<String>, nowMillis: Long, retentionDays: Int = DEFAULT_RETENTION_DAYS): List<Record> =
         lines.mapNotNull { decode(it) }.filter { isExpired(it, nowMillis, retentionDays) }
+
+    /** A record whose file still could not be removed is retried at every start for this long after it expired, then dropped. */
+    const val GIVE_UP_DAYS_AFTER_EXPIRY = 30
+
+    /**
+     * The record lines to keep once cleanup has tried to remove the expired files. [removed] holds the URIs that are gone (deleted,
+     * or already missing). A record whose deletion failed stays, so the next start tries again, instead of being forgotten while
+     * its file lingers in Downloads; after [GIVE_UP_DAYS_AFTER_EXPIRY] it is dropped so a file that can never be removed does not
+     * keep a record forever. Lines that cannot be read are dropped.
+     */
+    fun survivors(lines: Collection<String>, removed: Set<String>, nowMillis: Long, retentionDays: Int = DEFAULT_RETENTION_DAYS): Set<String> {
+        val giveUpAfterMs = (retentionDays.coerceAtLeast(1) + GIVE_UP_DAYS_AFTER_EXPIRY) * DAY_MS
+        return lines.filterTo(LinkedHashSet()) { line ->
+            val record = decode(line) ?: return@filterTo false
+            when {
+                !isExpired(record, nowMillis, retentionDays) -> true
+                record.uri in removed -> false
+                else -> nowMillis - record.createdAt < giveUpAfterMs
+            }
+        }
+    }
 }

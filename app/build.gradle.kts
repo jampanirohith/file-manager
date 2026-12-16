@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.universalviewer"
         minSdk = 28
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.7"
+        versionCode = 9
+        versionName = "1.8"
 
         // LibVLC ships native libraries for every ABI; keep the ones real devices use to hold the APK size down.
         ndk {
@@ -48,6 +48,11 @@ dependencies {
 
     // LibVLC (LGPL-2.1+): the video engine. See NOTICES in the project root. Version must be confirmed at Gradle sync.
     implementation("org.videolan.android:libvlc-all:3.7.6")
+
+    // 7z reading (Apache-2.0) and the LZMA/LZMA2 codec it needs (0BSD). Commons Compress pulls commons-io / commons-lang3 / commons-codec
+    // in by itself; XZ for Java is an optional dependency of it, so it is listed here. Nothing else of Commons Compress is used.
+    implementation(libs.commons.compress)
+    implementation(libs.xz)
 
     // SAF helpers for safe ZIP extraction to user-selected folders.
     implementation("androidx.documentfile:documentfile:1.0.1")

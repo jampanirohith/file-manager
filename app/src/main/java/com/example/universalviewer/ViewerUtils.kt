@@ -104,46 +104,63 @@ object ViewerUtils {
         controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
     }
 
-    /** Other apps cannot read file:// URIs; give them a cached copy behind our FileProvider instead. */
-    private fun grantable(context: Context, uri: Uri, fileName: String?): Uri {
-        if (uri.scheme != "file") return uri
-        return try {
-            val src = File(uri.path ?: return uri)
-            val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-            val copy = File(dir, src.name.replace('/', '_'))
-            if (!copy.exists() || copy.length() != src.length()) src.copyTo(copy, overwrite = true)
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", copy)
-        } catch (_: Exception) { uri }
+    private val shareExecutor by lazy {
+        java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "uv-share-prep").apply { isDaemon = true } }
+    }
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    /**
+     * Calls [onReady] on the main thread with a URI other apps can read. content:// URIs pass straight through. Other apps cannot
+     * read file:// URIs, so those are copied behind our FileProvider ([ShareCache]) on a worker thread, never on the UI thread.
+     */
+    private fun withGrantableUri(context: Context, uri: Uri, onReady: (Uri) -> Unit) {
+        val path = uri.path
+        if (uri.scheme != "file" || path == null) { onReady(uri); return }
+        val app = context.applicationContext
+        shareExecutor.execute {
+            val shared = try { ShareCache.uriForLocalFile(app, File(path)) } catch (_: Exception) { null }
+            mainHandler.post {
+                val activity = context as? Activity
+                if (activity != null && (activity.isFinishing || activity.isDestroyed)) return@post
+                if (shared == null) Toast.makeText(context, "Couldn't prepare the file for sharing", Toast.LENGTH_LONG).show() else onReady(shared)
+            }
+        }
     }
 
     fun share(context: Context, uriIn: Uri, fileName: String?) {
-        val uri = grantable(context, uriIn, fileName)
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = FileTypeDetector.mimeForName(fileName ?: "")
-            putExtra(Intent.EXTRA_STREAM, uri)
-            clipData = ClipData.newRawUri(fileName ?: "Shared file", uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        withGrantableUri(context, uriIn) { uri ->
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = FileTypeDetector.mimeForName(fileName ?: "")
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(fileName ?: "Shared file", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            try {
+                context.startActivity(Intent.createChooser(send, "Share file"))
+            } catch (_: Exception) {
+                Toast.makeText(context, "No app can share this file", Toast.LENGTH_SHORT).show()
+            }
         }
-        context.startActivity(Intent.createChooser(send, "Share file"))
     }
 
     fun openWithAnotherApp(context: Context, uriIn: Uri, mimeType: String?) {
-        val uri = grantable(context, uriIn, null)
-        val open = Intent(Intent.ACTION_VIEW).apply {
-            // Keep the content URI and MIME type together; separate setters clear each other.
-            setDataAndType(uri, mimeType ?: "*/*")
-            clipData = ClipData.newRawUri("File", uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (Build.VERSION.SDK_INT >= 24) {
-                putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(
-                    android.content.ComponentName(context, MainActivity::class.java)
-                ))
+        withGrantableUri(context, uriIn) { uri ->
+            val open = Intent(Intent.ACTION_VIEW).apply {
+                // Keep the content URI and MIME type together; separate setters clear each other.
+                setDataAndType(uri, mimeType ?: "*/*")
+                clipData = ClipData.newRawUri("File", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (Build.VERSION.SDK_INT >= 24) {
+                    putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(
+                        android.content.ComponentName(context, MainActivity::class.java)
+                    ))
+                }
             }
-        }
-        try {
-            context.startActivity(Intent.createChooser(open, "Open with"))
-        } catch (_: Exception) {
-            Toast.makeText(context, "No compatible app found", Toast.LENGTH_SHORT).show()
+            try {
+                context.startActivity(Intent.createChooser(open, "Open with"))
+            } catch (_: Exception) {
+                Toast.makeText(context, "No compatible app found", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

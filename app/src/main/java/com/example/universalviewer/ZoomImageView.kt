@@ -22,29 +22,28 @@ import kotlin.math.min
  * Pinch / double-tap / drag image surface with 90° rotation and two fit modes.
  *
  * The drawable is placed by a base matrix (rotation + fit) and then transformed by the user's zoom and pan.
- * Panning is allowed whenever the picture is larger than the view in either direction, so a tall image in
- * "fit width" mode scrolls even at the base zoom.
+ * Panning is allowed whenever the picture is larger than the view in either direction.
  */
+// Not AppCompatImageView on purpose: the picture is drawn through this view's own matrix; srcCompat and compat tinting are unused.
+@android.annotation.SuppressLint("AppCompatCustomView")
 class ZoomImageView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
 ) : ImageView(context, attrs, defStyleAttr) {
 
-    enum class Fit { SCREEN, WIDTH }
-
     private val baseMatrix = Matrix()
     private val userMatrix = Matrix()
     private var userScale = 1f
     private val minUserScale = 1f
     private val maxUserScale = 8f
+    private var downAtLeftEdge = true
+    private var downAtRightEdge = true
     private var lastX = 0f
     private var lastY = 0f
 
     /** 0, 90, 180 or 270 clockwise. */
     var rotationQuarter = 0
-        private set
-    var fitMode = Fit.SCREEN
         private set
 
     /** Called after a confirmed single tap (not the first half of a double tap). */
@@ -92,7 +91,15 @@ class ZoomImageView @JvmOverloads constructor(
     })
 
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean = true
+        override fun onDown(e: MotionEvent): Boolean {
+            // Remember whether the picture was already against each side when the finger landed. A swipe to the next picture
+            // counts only if there was nothing left to pan in that direction *before* the gesture, not because the very drag
+            // that is now ending carried the picture to its edge.
+            val rect = displayedRect()
+            downAtLeftEdge = rect == null || rect.left >= -1f
+            downAtRightEdge = rect == null || rect.right <= width + 1f
+            return true
+        }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             onSingleTap?.invoke()
@@ -110,8 +117,8 @@ class ZoomImageView @JvmOverloads constructor(
             val rect = displayedRect() ?: return false
             val direction = if (dx < 0) 1 else -1
             // Only when there is nothing more to pan to in that direction, so zoomed-in browsing still pans first.
-            val atLeftEdge = rect.left >= -1f
-            val atRightEdge = rect.right <= width + 1f
+            val atLeftEdge = downAtLeftEdge && rect.left >= -1f
+            val atRightEdge = downAtRightEdge && rect.right <= width + 1f
             if (direction == 1 && !atRightEdge) return false
             if (direction == -1 && !atLeftEdge) return false
             callback(direction)
@@ -309,11 +316,6 @@ class ZoomImageView @JvmOverloads constructor(
         resetZoom(false)
     }
 
-    fun setFit(mode: Fit) {
-        fitMode = mode
-        resetZoom(false)
-    }
-
     private fun fitBaseMatrix() {
         val d = drawable ?: return
         val dw = d.intrinsicWidth.toFloat()
@@ -323,16 +325,13 @@ class ZoomImageView @JvmOverloads constructor(
         val turned = rotationQuarter == 90 || rotationQuarter == 270
         val shownW = if (turned) dh else dw
         val shownH = if (turned) dw else dh
-        val scale = when (fitMode) {
-            Fit.SCREEN -> min(width / shownW, height / shownH)
-            Fit.WIDTH -> width / shownW
-        }
+        // One fit for every picture: the whole picture on screen. Pinch or double-tap to look closer.
+        val scale = min(width / shownW, height / shownH)
         baseMatrix.reset()
         baseMatrix.postTranslate(-dw / 2f, -dh / 2f)
         baseMatrix.postRotate(rotationQuarter.toFloat())
         baseMatrix.postScale(scale, scale)
-        val top = if (fitMode == Fit.WIDTH && shownH * scale > height) shownH * scale / 2f else height / 2f
-        baseMatrix.postTranslate(width / 2f, top)
+        baseMatrix.postTranslate(width / 2f, height / 2f)
     }
 
     private fun applyMatrix() {

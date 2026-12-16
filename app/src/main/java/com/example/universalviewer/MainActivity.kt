@@ -1,33 +1,55 @@
 package com.example.universalviewer
 
-import android.app.Activity
-import android.content.ClipData
+import androidx.appcompat.app.AppCompatActivity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import android.view.Gravity
+import android.widget.FrameLayout
 import android.widget.Toast
+import java.util.concurrent.Executors
 
 /**
- * The only externally advertised activity. It receives Open-with (VIEW) and Share (SEND, SEND_MULTIPLE)
- * Intents, forwards each file to its viewer and finishes, so it never stays on screen and never
- * disturbs the calling app's task. There is intentionally no MAIN/LAUNCHER filter.
+ * The only externally advertised activity. It receives Open-with (VIEW) and Share (SEND, SEND_MULTIPLE) Intents, works out which
+ * viewer each file needs, forwards each file to its viewer and finishes, so it never stays on screen and never disturbs the calling
+ * app's task. There is intentionally no MAIN/LAUNCHER filter.
+ *
+ * Everything that can touch a content provider (display name, MIME type, header probe, persistable grants) runs on a worker thread.
+ * Each Intent takes a new [GenerationToken] number; a result is only acted on when its number is still current, so a slow provider
+ * can never open a viewer after the user left, rotated, or sent a newer Intent. While a slow provider is answering, a quiet
+ * "Opening…" screen with Cancel appears after a short delay; fast opens never flash it.
  */
-class MainActivity : Activity() {
+class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "UniversalViewerOpen"
         private const val MAX_FILES_PER_SHARE = 10
+        private const val SLOW_ROUTE_MS = 400L
     }
+
+    private val generation = GenerationToken()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val worker by lazy { Executors.newSingleThreadExecutor { Thread(it, "uv-route") } }
+    private var showLoadingRunnable: Runnable? = null
+
+    /** What the worker decided: the viewers to start, a notice to show, and the first failure, if any. */
+    private class Plan(val launches: List<Intent>, val note: String?, val firstUri: Uri?, val failure: Throwable?)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Best-effort expiry of temporary share files; never touches files the user saved.
-        Thread({ runCatching { SharedTextStore.cleanupExpired(applicationContext) }; TempFileManager.cleanup(applicationContext) }, "uv-cleanup").start()
-        if (savedInstanceState == null) handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            // Best-effort expiry of temporary files; never touches files the user saved.
+            Thread({
+                runCatching { SharedTextStore.cleanupExpired(applicationContext) }
+                runCatching { ShareCache.cleanup(applicationContext) }
+                runCatching { TempFileManager.cleanup(applicationContext) }
+            }, "uv-cleanup").apply { isDaemon = true }.start()
+        }
+        // Also after a recreate (rotation while "Opening…" or an error was showing): the original Intent is still ours to act on.
+        handleIncomingIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -36,89 +58,128 @@ class MainActivity : Activity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onDestroy() {
+        generation.invalidate()
+        cancelLoadingScreen()
+        worker.shutdown()
+        super.onDestroy()
+    }
+
+    // ---- Routing -----------------------------------------------------------------------------------------
+
     private fun handleIncomingIntent(incoming: Intent) {
-        Log.i(TAG, "Incoming action=${incoming.action}, type=${incoming.type}, data=${incoming.data}, flags=0x${incoming.flags.toString(16)}, clipItems=${incoming.clipData?.itemCount ?: 0}, extras=${incoming.extras?.keySet()?.joinToString()}")
+        val token = generation.next()
+        cancelLoadingScreen()
+        Log.i(TAG, "Incoming action=${incoming.action}, type=${incoming.type}, data=${Redact.uri(incoming.data)}, " +
+            "flags=0x${incoming.flags.toString(16)}, clipItems=${incoming.clipData?.itemCount ?: 0}")
 
         val uris = ViewerRouter.allUris(incoming)
         if (uris.isEmpty()) {
             val sharedText = sharedTextOf(incoming)
             if (sharedText != null) {
-                saveSharedTextAndOpen(incoming, sharedText)
-                return
+                saveSharedTextAndOpen(token, incoming, sharedText)
+            } else {
+                Log.e(TAG, "No URI or text could be extracted from the incoming Intent. ${describe(incoming)}")
+                showProblem(
+                    title = "Nothing to open",
+                    message = "Android started File Viewer without a file or any text.",
+                    incoming = incoming, firstUri = null, retry = false, details = describe(incoming)
+                )
             }
-            val details = buildString {
-                appendLine("Action: ${incoming.action}")
-                appendLine("MIME type: ${incoming.type}")
-                appendLine("Data URI: ${incoming.data}")
-                appendLine("ClipData items: ${incoming.clipData?.itemCount ?: 0}")
-                appendLine("Extras: ${incoming.extras?.keySet()?.joinToString().orEmpty()}")
-                append("Flags: 0x${incoming.flags.toString(16)}")
-            }
-            Log.e(TAG, "No URI or text could be extracted from incoming intent. $details")
-            showProblem("Android launched File Viewer but did not supply a file or any text.", details)
             return
         }
 
-        // Several pictures (or several videos) shared together are one collection to step through, not a pile of windows.
-        if (uris.size > 1 && openAsCollection(incoming, uris)) return
-
-        val handled = uris.take(MAX_FILES_PER_SHARE)
-        var opened = 0
-        var firstFailure: Pair<Uri, Exception>? = null
-        for (uri in handled) {
-            try {
-                routeOne(incoming, uri)
-                opened++
+        scheduleLoadingScreen(token)
+        worker.execute {
+            val plan = try {
+                plan(incoming, uris)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to route incoming file URI=$uri", e)
-                if (firstFailure == null) firstFailure = uri to e
+                Log.e(TAG, "Routing failed: ${Redact.error(e)}")
+                Plan(emptyList(), null, uris.firstOrNull(), e)
             }
-        }
-        if (uris.size > MAX_FILES_PER_SHARE) {
-            Toast.makeText(this, "Opened the first $MAX_FILES_PER_SHARE of ${uris.size} files", Toast.LENGTH_LONG).show()
-        } else if (opened > 1) {
-            Toast.makeText(this, "Opened $opened files, each in its own window", Toast.LENGTH_SHORT).show()
-        }
-        val failure = firstFailure
-        if (opened == 0 && failure != null) {
-            val (uri, error) = failure
-            showProblem(
-                "File Viewer received the file but could not start its viewer.",
-                "URI: $uri\nError: ${error.javaClass.name}\n${error.message ?: "No error message"}"
-            )
-        } else {
-            finish()
+            runOnUiThread { deliver(token, incoming, plan) }
         }
     }
 
-    private fun openAsCollection(incoming: Intent, uris: List<Uri>): Boolean {
+    /** Worker thread. Decides what to start; touches providers but never the UI. */
+    private fun plan(incoming: Intent, uris: List<Uri>): Plan {
+        // Several pictures (or several videos) shared together are one collection to step through, not a pile of windows.
+        if (uris.size > 1) collectionPlan(incoming, uris)?.let { return it }
+
+        val handled = uris.take(MAX_FILES_PER_SHARE)
+        val launches = ArrayList<Intent>()
+        var failure: Throwable? = null
+        for (uri in handled) {
+            try {
+                launches += routeOne(incoming, uri)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to route ${Redact.uri(uri)}: ${Redact.error(e)}")
+                if (failure == null) failure = e
+            }
+        }
+        return Plan(launches, RouteNotes.forFiles(uris.size, launches.size, MAX_FILES_PER_SHARE), handled.firstOrNull(), failure)
+    }
+
+    private fun collectionPlan(incoming: Intent, uris: List<Uri>): Plan? {
         val limited = uris.take(CollectionPolicy.MAX_ITEMS)
         // Names alone decide here (no content probing per file); anything unrecognised keeps the one-window-per-file behaviour.
         val types = limited.map { u -> FileTypeDetector.getFileName(this, u)?.let { FileClassifier.byName(it) } }
-        val kind = CollectionPolicy.collectionKind(types) ?: return false
+        val kind = CollectionPolicy.collectionKind(types) ?: return null
         val type = if (kind == CollectionPolicy.Kind.IMAGE) FileType.IMAGE else FileType.VIDEO
         return try {
             limited.forEach { ViewerRouter.tryPersist(this, incoming, it) }
             val start = incoming.data?.let { limited.indexOf(it) }?.takeIf { it >= 0 } ?: 0
-            startActivity(ViewerRouter.forwardCollectionIntent(this, limited, start, type))
-            if (uris.size > limited.size) {
-                Toast.makeText(this, "Opened the first ${limited.size} of ${uris.size} files", Toast.LENGTH_LONG).show()
-            }
-            finish()
-            true
+            Plan(listOf(ViewerRouter.forwardCollectionIntent(this, limited, start, type)),
+                RouteNotes.forCollection(limited.size, uris.size), limited.firstOrNull(), null)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to open collection", e)
-            false // fall back to one window per file
+            Log.e(TAG, "Failed to open collection: ${Redact.error(e)}")
+            null // fall back to one window per file
         }
     }
 
-    private fun routeOne(incoming: Intent, uri: Uri) {
+    private fun routeOne(incoming: Intent, uri: Uri): Intent {
         ViewerRouter.tryPersist(this, incoming, uri)
         val name = FileTypeDetector.getFileName(this, uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
-        val type = FileTypeDetector.detect(this, uri, incoming.type)
-        Log.i(TAG, "Routing name=$name, detected=$type, uri=$uri")
-        startActivity(ViewerRouter.forwardIntent(this, uri, name, type))
+        // One probe per file: the provider is opened and the package scanned at most once, for both questions below.
+        val probe = FileTypeDetector.FileProbe(this, uri)
+        val started = android.os.SystemClock.elapsedRealtime()
+        val type = FileTypeDetector.detect(this, uri, incoming.type, probe)
+        // An Office file is opened as what its package says it is, whatever the provider called it ("Invoice", "report.bin", "memo.doc").
+        val officeExtension = if (type == FileType.OFFICE) FileTypeDetector.officeExtension(this, uri, name, incoming.type, probe) else null
+        Log.i(TAG, "Routing name=${Redact.name(name)}, detected=$type, office=${officeExtension ?: "-"}, source=${probe.sourceKind}, " +
+            "probeMs=${android.os.SystemClock.elapsedRealtime() - started}, uri=${Redact.uri(uri)}")
+        return ViewerRouter.forwardIntent(this, uri, name, type, officeExtension)
     }
+
+    /** Main thread. Starts the planned viewers, unless this result is stale. */
+    private fun deliver(token: Int, incoming: Intent, plan: Plan) {
+        if (!generation.isCurrent(token) || isFinishing || isDestroyed) return
+        cancelLoadingScreen()
+        var opened = 0
+        var failure = plan.failure
+        for (launch in plan.launches) {
+            try {
+                startActivity(launch)
+                opened++
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to start a viewer: ${Redact.error(e)}")
+                if (failure == null) failure = e
+            }
+        }
+        if (opened == 0) {
+            showProblem(
+                title = "Couldn't open this file",
+                message = "File Viewer received the file but couldn't start a viewer for it.",
+                incoming = incoming, firstUri = plan.firstUri, retry = true,
+                details = describe(incoming) + failure?.let { "\nError: ${Redact.error(it)}" }.orEmpty()
+            )
+            return
+        }
+        plan.note?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+        finish()
+    }
+
+    // ---- Shared text -------------------------------------------------------------------------------------
 
     /** EXTRA_TEXT, or plain text taken out of EXTRA_HTML_TEXT. Shared HTML is never rendered or executed. */
     private fun sharedTextOf(incoming: Intent): Pair<String, String?>? {
@@ -131,72 +192,84 @@ class MainActivity : Activity() {
         return if (plain.isBlank()) null else plain to subject
     }
 
-    private fun saveSharedTextAndOpen(incoming: Intent, shared: Pair<String, String?>) {
+    private fun saveSharedTextAndOpen(token: Int, incoming: Intent, shared: Pair<String, String?>) {
         val (text, subject) = shared
-        Thread({
+        worker.execute {
             try {
                 val saved = SharedTextStore.save(applicationContext, text, subject)
                 runOnUiThread {
+                    if (!generation.isCurrent(token) || isFinishing || isDestroyed) return@runOnUiThread
                     try {
-                        val forward = ViewerRouter.forwardIntent(this, saved.uri, saved.displayName, FileType.TEXT)
-                        startActivity(forward)
+                        startActivity(ViewerRouter.forwardIntent(this, saved.uri, saved.displayName, FileType.TEXT))
                         if (!saved.savedToDownloads) {
                             Toast.makeText(this, "Couldn't write to Downloads; showing a private copy", Toast.LENGTH_LONG).show()
                         }
                         finish()
                     } catch (e: Exception) {
-                        showProblem("The shared text was saved but could not be opened.", "${e.javaClass.name}: ${e.message}")
+                        Log.e(TAG, "Shared text saved but could not be opened: ${Redact.error(e)}")
+                        showProblem("Couldn't open the shared text", "The text was saved, but its viewer could not be started.",
+                            incoming, saved.uri, retry = true, details = "Error: ${Redact.error(e)}")
                     }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to save shared text", e)
-                runOnUiThread { showProblem("Couldn't save the shared text.", "${e.javaClass.name}: ${e.message}") }
+                Log.e(TAG, "Failed to save shared text: ${Redact.error(e)}")
+                runOnUiThread {
+                    if (!generation.isCurrent(token) || isFinishing || isDestroyed) return@runOnUiThread
+                    showProblem("Couldn't save the shared text", "File Viewer could not write the text to a file.",
+                        incoming, null, retry = true, details = "Error: ${Redact.error(e)}")
+                }
             }
-        }, "uv-share-text").start()
+        }
+    }
+
+    // ---- Screens -----------------------------------------------------------------------------------------
+
+    private fun scheduleLoadingScreen(token: Int) {
+        val show = Runnable {
+            if (generation.isCurrent(token) && !isFinishing && !isDestroyed) showLoading()
+        }
+        showLoadingRunnable = show
+        mainHandler.postDelayed(show, SLOW_ROUTE_MS)
+    }
+
+    private fun cancelLoadingScreen() {
+        showLoadingRunnable?.let { mainHandler.removeCallbacks(it) }
+        showLoadingRunnable = null
+    }
+
+    private fun showLoading() {
+        ViewerUi.edgeToEdge(this)
+        val frame = FrameLayout(this).apply { background = ViewerUi.appBackground(this@MainActivity) }
+        frame.addView(ViewerUi.loadingScreen(this, "Opening…"), FrameLayout.LayoutParams(-1, -1))
+        frame.addView(ViewerUi.textButton(this, "Cancel") { generation.invalidate(); finish() },
+            FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = ViewerUtils.dp(this@MainActivity, 32) })
+        ViewerUi.padForSystemBars(frame)
+        setContentView(frame)
     }
 
     /** Only shown for invalid/open-failure cases; this is not a normal app home screen. */
-    private fun showProblem(message: String, details: String) {
+    private fun showProblem(title: String, message: String, incoming: Intent, firstUri: Uri?, retry: Boolean, details: String) {
         ViewerUi.edgeToEdge(this)
-        val pad = ViewerUtils.dp(this, 24)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, ViewerUtils.dp(this@MainActivity, 32), pad, pad)
-            background = ViewerUi.appBackground(this@MainActivity)
+        val actions = ArrayList<ViewerUi.ProblemAction>()
+        if (retry) actions += ViewerUi.ProblemAction("Try again", primary = true) { handleIncomingIntent(incoming) }
+        if (firstUri != null) {
+            actions += ViewerUi.ProblemAction("Open with another app", primary = !retry) {
+                ViewerUtils.openWithAnotherApp(this, firstUri, incoming.type ?: FileTypeDetector.mimeForName(
+                    FileTypeDetector.getFileName(this, firstUri).orEmpty()))
+            }
         }
-        ViewerUi.padForSystemBars(root)
-        root.addView(TextView(this).apply {
-            text = "Couldn't open this file"
-            textSize = 22f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            setTextColor(ViewerUtils.FOREGROUND)
-            setPadding(0, 0, 0, ViewerUtils.dp(this@MainActivity, 8))
-        }, LinearLayout.LayoutParams(-1, -2))
-        root.addView(TextView(this).apply {
-            text = message
-            textSize = 15f
-            setLineSpacing(0f, 1.2f)
-            setTextColor(ViewerUtils.SECONDARY)
-            setPadding(0, 0, 0, ViewerUtils.dp(this@MainActivity, 20))
-        }, LinearLayout.LayoutParams(-1, -2))
-        val detailView = TextView(this).apply {
-            text = details
-            textSize = 12f
-            setTextColor(ViewerUtils.SECONDARY)
-            setTextIsSelectable(true)
-            typeface = android.graphics.Typeface.MONOSPACE
-            background = ViewerUi.glassBackground(this@MainActivity, 18)
-            setPadding(pad, pad, pad, pad)
-        }
-        root.addView(ScrollView(this).apply { addView(detailView) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        val buttonGap = ViewerUtils.dp(this, 10)
-        root.addView(ViewerUi.pillButton(this, "Copy diagnostics", primary = true) {
-            val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("File Viewer diagnostics", "$message\n\n$details"))
-            Toast.makeText(this@MainActivity, "Diagnostics copied", Toast.LENGTH_SHORT).show()
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = pad })
-        root.addView(ViewerUi.pillButton(this, "Close", primary = false) { finish() },
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = buttonGap })
-        setContentView(root)
+        actions += ViewerUi.ProblemAction("Close", primary = false) { finish() }
+        val screen = ViewerUi.problemScreen(this, title, message, actions, details)
+        ViewerUi.padForSystemBars(screen)
+        setContentView(screen)
+    }
+
+    private fun describe(incoming: Intent): String = buildString {
+        appendLine("Action: ${incoming.action}")
+        appendLine("MIME type: ${incoming.type}")
+        appendLine("Data: ${Redact.uri(incoming.data)}")
+        appendLine("ClipData items: ${incoming.clipData?.itemCount ?: 0}")
+        appendLine("Extras: ${incoming.extras?.keySet()?.joinToString().orEmpty()}")
+        append("Flags: 0x${incoming.flags.toString(16)}")
     }
 }

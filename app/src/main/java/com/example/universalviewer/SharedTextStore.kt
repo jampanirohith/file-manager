@@ -68,25 +68,38 @@ object SharedTextStore {
         prefs(context).edit().putStringSet(KEY_RECORDS, kept).apply()
     }
 
-    /** Blocking. Removes only expired, app-created temporary files. */
+    /**
+     * Blocking. Removes only expired, app-created temporary files. A record is forgotten only once its file is really gone;
+     * one that could not be removed (provider busy, permission lost for now) is kept and retried at the next start, up to a limit.
+     */
     fun cleanupExpired(context: Context) {
         val lines = prefs(context).getStringSet(KEY_RECORDS, emptySet()).orEmpty()
         if (lines.isEmpty()) return
-        val expired = TempShareRecords.expired(lines, System.currentTimeMillis(), retentionDays(context))
+        val now = System.currentTimeMillis()
+        val days = retentionDays(context)
+        val expired = TempShareRecords.expired(lines, now, days)
         if (expired.isEmpty()) return
-        for (record in expired) {
-            runCatching {
-                val uri = Uri.parse(record.uri)
-                when {
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && record.uri.startsWith("content://media/") ->
-                        context.contentResolver.delete(uri, null, null)
-                    record.uri.startsWith("content://${context.packageName}.fileprovider/downloads/") ->
-                        legacyDownloadFile(uri)?.delete() // Android 9 path
-                }
+        val gone = HashSet<String>()
+        for (record in expired) if (removeFile(context, record.uri)) gone.add(record.uri)
+        prefs(context).edit().putStringSet(KEY_RECORDS, TempShareRecords.survivors(lines, gone, now, days)).apply()
+    }
+
+    /** True when the file behind [raw] no longer exists (deleted now, or already missing); false when it may still be there. */
+    private fun removeFile(context: Context, raw: String): Boolean = try {
+        val uri = Uri.parse(raw)
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && raw.startsWith("content://media/") -> {
+                context.contentResolver.delete(uri, null, null) // 0 rows: the file is already gone
+                true
             }
+            raw.startsWith("content://${context.packageName}.fileprovider/downloads/") -> {
+                val file = legacyDownloadFile(uri)
+                file == null || !file.exists() || file.delete() || !file.exists()
+            }
+            else -> true // not something this app can remove: nothing to retry
         }
-        val expiredLines = expired.map { TempShareRecords.encode(it) }.toSet()
-        prefs(context).edit().putStringSet(KEY_RECORDS, lines.filterNot { it in expiredLines }.toSet()).apply()
+    } catch (_: Exception) {
+        false
     }
 
     @Suppress("DEPRECATION")

@@ -37,7 +37,7 @@ class FileClassifierTest {
         assertEquals(FileType.PACKAGE, classify("app.apk"))
         assertEquals(FileType.PACKAGE, classify("lib.jar"))
         assertEquals(FileType.ZIP, classify("plain.zip"))
-        assertEquals(FileType.ARCHIVE_OTHER, classify("x.7z"))
+        assertEquals(FileType.SEVEN_Z, classify("x.7z"))
         assertEquals(FileType.ARCHIVE_OTHER, classify("x.tar"))
     }
 
@@ -95,5 +95,31 @@ class FileClassifierTest {
         assertFalse(FileClassifier.isComicPageName("pages/"))
         assertFalse(FileClassifier.isComicPageName("ComicInfo.xml"))
         assertFalse(FileClassifier.isComicPageName("pages/.hidden.png"))
+    }
+}
+
+class SevenZClassificationTest {
+    @Test fun sevenZIsItsOwnTypeAndOtherArchivesAreStillUnsupported() {
+        assertEquals(FileType.SEVEN_Z, FileClassifier.byName("backup.7z"))
+        assertEquals(FileType.SEVEN_Z, FileClassifier.byName("BACKUP.7Z"))
+        for (other in listOf("x.rar", "x.tar", "x.gz", "x.tgz", "x.cb7", "x.cbr", "x.bz2", "x.xz", "x.zst")) {
+            assertEquals(other, FileType.ARCHIVE_OTHER, FileClassifier.byName(other))
+        }
+        assertEquals(FileType.ZIP, FileClassifier.byName("x.zip"))
+    }
+
+    @Test fun theSignatureIdentifiesA7zWhateverItIsCalled() {
+        val sig = byteArrayOf(0x37, 0x7A, 0xBC.toByte(), 0xAF.toByte(), 0x27, 0x1C, 0, 4)
+        assertEquals(FileType.SEVEN_Z, FileClassifier.bySignature(sig))
+        assertEquals(FileType.SEVEN_Z, FileClassifier.classify("download", emptyList()) { sig to null })
+    }
+
+    @Test fun theMimeTypeIdentifiesA7z() {
+        assertEquals(FileType.SEVEN_Z, FileClassifier.classify("", listOf("application/x-7z-compressed")) { null })
+    }
+
+    @Test fun multiPartParts_stayOnTheFallbackRoute() {
+        // ".7z.001" is only the first slice of a split archive: not offered as a browsable archive.
+        assertEquals(null, FileClassifier.byName("big.7z.001"))
     }
 }

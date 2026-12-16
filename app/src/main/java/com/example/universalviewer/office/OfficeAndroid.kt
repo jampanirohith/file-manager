@@ -30,7 +30,7 @@ class ZipOfficePackage(private val zip: ZipArchive) : OfficePackage {
  * Encodes document images as data: URIs for the WebView. Large pictures are downscaled and re-encoded so a handful of
  * camera photos cannot exhaust memory; vector and unsupported formats (EMF, WMF, TIFF) are skipped and drawn as placeholders.
  */
-class AndroidImageEncoder(private val maxDimension: Int = 2200) : ImageEncoder {
+class AndroidImageEncoder(private val maxDimension: Int = 1600) : ImageEncoder {
 
     override fun encode(partName: String, bytes: ByteArray): String? {
         val ext = partName.substringAfterLast('.', "").lowercase(Locale.ROOT)
@@ -40,7 +40,7 @@ class AndroidImageEncoder(private val maxDimension: Int = 2200) : ImageEncoder {
             else -> return null
         }
         if (mime == "image/svg+xml" || mime == "image/gif") return if (bytes.size <= 4_000_000) data(mime, bytes) else null
-        if (bytes.size <= 1_500_000) {
+        if (bytes.size <= 900_000) {
             val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, b)
             if (b.outWidth <= 0) return null
@@ -60,7 +60,7 @@ class AndroidImageEncoder(private val maxDimension: Int = 2200) : ImageEncoder {
             } else bmp
             val out = ByteArrayOutputStream()
             val alpha = scaled.hasAlpha() && mime != "image/jpeg"
-            scaled.compress(if (alpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 84, out)
+            scaled.compress(if (alpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 82, out)
             scaled.recycle()
             data(if (alpha) "image/png" else "image/jpeg", out.toByteArray())
         } catch (_: OutOfMemoryError) { null } catch (_: Exception) { null }

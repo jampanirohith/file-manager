@@ -111,7 +111,7 @@ internal object Odf {
 
 /** ODT → HTML. */
 internal class OdtRenderer(private val pkg: OfficePackage, private val encoder: ImageEncoder) {
-    private val content = XNode.parse(pkg.bytes("content.xml") ?: throw java.io.IOException("This file has no content part."))
+    private val content = XNode.parse(pkg.bytes("content.xml") ?: throw OfficeEngine.EmptyDocument("This file has no content part."))
     private val styles = OdfStyles(XNode.parse(pkg.bytes("styles.xml", 16L * 1024 * 1024) ?: "<x/>".toByteArray()), content)
     private val body = content.child("body")?.child("text") ?: throw OfficeEngine.UnsupportedFormat("This is not an OpenDocument text file.")
     val title: String = pkg.bytes("meta.xml", 1L * 1024 * 1024)?.let { b -> runCatching { XNode.parse(b).find("title")?.allText()?.trim() }.getOrNull() }?.takeIf { it.isNotBlank() } ?: "Document"
@@ -340,7 +340,7 @@ internal class OdtRenderer(private val pkg: OfficePackage, private val encoder: 
 
 /** ODS → SheetModel. */
 internal class OdsReader(private val pkg: OfficePackage, private val encoder: ImageEncoder) {
-    private val content = XNode.parse(pkg.bytes("content.xml") ?: throw java.io.IOException("This file has no content part."))
+    private val content = XNode.parse(pkg.bytes("content.xml") ?: throw OfficeEngine.EmptyDocument("This file has no content part."))
     private val st = OdfStyles(XNode.parse(pkg.bytes("styles.xml", 16L * 1024 * 1024) ?: "<x/>".toByteArray()), content)
     private val tables = (content.child("body")?.child("spreadsheet") ?: throw OfficeEngine.UnsupportedFormat("This is not an OpenDocument spreadsheet.")).childs("table")
     val names: List<String> = tables.mapIndexed { i, t -> t.a("name") ?: "Sheet${i + 1}" }
@@ -411,7 +411,7 @@ internal class OdsReader(private val pkg: OfficePackage, private val encoder: Im
         }
         rows(t)
         // pictures anchored in the sheet
-        val budget = Budget(maxImageBytes = 20L * 1024 * 1024); val imgs = ImageCache(pkg, encoder, budget)
+        val budget = Budget(maxImageBytes = 12L * 1024 * 1024); val imgs = ImageCache(pkg, encoder, budget)
         t.findAll("frame").take(12).forEach { f ->
             val href = f.child("image")?.a("href") ?: return@forEach
             val src = imgs.src(href.removePrefix("./")) ?: return@forEach
@@ -424,7 +424,7 @@ internal class OdsReader(private val pkg: OfficePackage, private val encoder: Im
 
 /** ODP → slides, using the same 960px-wide canvas as PPTX. */
 internal class OdpRenderer(private val pkg: OfficePackage, private val encoder: ImageEncoder) {
-    private val content = XNode.parse(pkg.bytes("content.xml") ?: throw java.io.IOException("This file has no content part."))
+    private val content = XNode.parse(pkg.bytes("content.xml") ?: throw OfficeEngine.EmptyDocument("This file has no content part."))
     private val st = OdfStyles(XNode.parse(pkg.bytes("styles.xml", 16L * 1024 * 1024) ?: "<x/>".toByteArray()), content)
     private val pages = (content.child("body")?.child("presentation") ?: throw OfficeEngine.UnsupportedFormat("This is not an OpenDocument presentation.")).childs("page")
     val slideCount: Int get() = pages.size
@@ -451,7 +451,7 @@ internal class OdpRenderer(private val pkg: OfficePackage, private val encoder: 
 
     fun render(theme: OfficeTheme, all: Boolean, only: Int): String {
         budget = Budget(); imgs = ImageCache(pkg, encoder, budget)
-        val sb = StringBuilder("<div class=\"deck\">")
+        val sb = StringBuilder(if (all) "<div class=\"deck\">" else "<div class=\"deck one\">")
         val idx = if (all) pages.indices else (only.coerceIn(0, (pages.size - 1).coerceAtLeast(0))..only.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
         for (i in idx) { if (budget.exhausted) break; slide(i, sb) }
         sb.append("</div>")
@@ -593,6 +593,8 @@ internal class OdpRenderer(private val pkg: OfficePackage, private val encoder: 
     companion object {
         private val CSS = """
             .deck{width:960px;margin:0 auto;padding:12px 0 0}
+            .deck.one{min-height:100vh;box-sizing:border-box;padding:0;display:flex;flex-direction:column;justify-content:center}
+            .deck.one .slide{margin:0}
             .slide{position:relative;width:960px;height:%H%;margin:0 0 16px;overflow:hidden;font-family:'Carlito',Calibri,sans-serif;color:#000}
             .a{position:absolute}.sv{position:absolute;left:0;top:0;overflow:visible}
             .p{margin:0;overflow-wrap:break-word}

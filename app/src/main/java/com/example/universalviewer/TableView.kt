@@ -80,9 +80,9 @@ class TableView(context: Context) : HorizontalScrollView(context) {
 
     val textSizeSp: Float get() = textSp
 
-    /** Resizes the table text (pinch / dock buttons). Column widths follow; the position is kept by the list. */
+    /** Resizes the table text (pinch). Column widths follow; the position is kept by the list. */
     fun setTextSizeSp(sp: Float) {
-        val next = sp.coerceIn(9f, 30f)
+        val next = sp.coerceIn(9f, 80f)
         if (Math.abs(next - textSp) < 0.01f || rawData.isEmpty()) { textSp = next; return }
         textSp = next
         val firstVisible = (list.layoutManager as? LinearLayoutManager)?.findFirstVisibleItemPosition() ?: 0

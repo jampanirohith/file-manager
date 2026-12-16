@@ -56,11 +56,11 @@ object FileClassifier {
         "diff", "patch", "po", "pot", "gitignore", "gitattributes"
     )
     private val officeExtensions = setOf(
-        "docx", "docm", "dotx", "xlsx", "xlsm", "xlsb", "xltx", "pptx", "pptm", "potx", "ppsx",
-        "odt", "ods", "odp", "rtf", "doc", "xls", "ppt"
+        "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xlsb", "xltx", "xltm", "pptx", "pptm", "potx", "potm", "ppsx", "ppsm",
+        "odt", "ott", "odm", "ods", "ots", "odp", "otp", "rtf", "doc", "dot", "xls", "xlt", "ppt", "pps"
     )
     private val packageExtensions = setOf("epub", "apk", "jar", "aar", "xpi")
-    private val otherArchiveExtensions = setOf("cbr", "cb7", "cbt", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "lz", "lzma")
+    private val otherArchiveExtensions = setOf("cbr", "cb7", "cbt", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "lz", "lzma")
 
     /** Every extension this build recognises for [type]; kept alongside classification rules for consistency and tests. */
     fun extensionsOf(type: FileType): Set<String> = when (type) {
@@ -75,6 +75,7 @@ object FileClassifier {
         FileType.CODE -> codeExtensions
         FileType.TEXT -> textExtensions
         FileType.ZIP -> setOf("zip")
+        FileType.SEVEN_Z -> setOf("7z")
         FileType.COMIC -> setOf("cbz")
         FileType.OFFICE -> officeExtensions
         FileType.PACKAGE -> packageExtensions
@@ -99,6 +100,7 @@ object FileClassifier {
         val lowerName = fileName.substringAfterLast('/').lowercase(Locale.ROOT)
         return when {
             extension == "zip" -> FileType.ZIP
+            extension == "7z" -> FileType.SEVEN_Z
             extension == "cbz" -> FileType.COMIC
             extension in officeExtensions -> FileType.OFFICE
             extension in packageExtensions -> FileType.PACKAGE
@@ -151,7 +153,8 @@ object FileClassifier {
                 mime == "application/vnd.ms-excel" ||
                 mime == "application/vnd.ms-powerpoint" ||
                 mime == "application/rtf" || mime == "text/rtf" -> FileType.OFFICE
-            mime == "application/x-7z-compressed" || mime == "application/vnd.rar" ||
+            mime == "application/x-7z-compressed" -> FileType.SEVEN_Z
+            mime == "application/vnd.rar" ||
                 mime == "application/x-rar-compressed" || mime == "application/x-tar" ||
                 mime == "application/gzip" || mime == "application/x-gzip" ||
                 mime == "application/x-bzip2" || mime == "application/x-xz" -> FileType.ARCHIVE_OTHER
@@ -173,8 +176,8 @@ object FileClassifier {
         }
         if (startsWith(head, 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1)) return FileType.OFFICE // legacy OLE2
         if (startsWith(head, 0x7B, 0x5C, 0x72, 0x74, 0x66)) return FileType.OFFICE // {\rtf
-        if (startsWith(head, 0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C) || startsWith(head, 0x52, 0x61, 0x72, 0x21) ||
-            startsWith(head, 0x1F, 0x8B)) return FileType.ARCHIVE_OTHER
+        if (startsWith(head, 0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C)) return FileType.SEVEN_Z
+        if (startsWith(head, 0x52, 0x61, 0x72, 0x21) || startsWith(head, 0x1F, 0x8B)) return FileType.ARCHIVE_OTHER
         if (startsWith(head, 0xFF, 0xD8, 0xFF) || startsWith(head, 0x89, 0x50, 0x4E, 0x47) ||
             startsWith(head, 0x47, 0x49, 0x46, 0x38) || startsWith(head, 0x42, 0x4D)) return FileType.IMAGE
         if (startsWith(head, 0x52, 0x49, 0x46, 0x46) && head.size >= 12) {

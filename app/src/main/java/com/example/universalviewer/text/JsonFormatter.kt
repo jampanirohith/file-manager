@@ -29,7 +29,7 @@ object JsonFormatter {
         fun lineOf(pos: Int): Int { var l = 1; for (k in 0 until minOf(pos, n)) if (source[k] == '\n') l++; return l }
         fun fail(message: String, pos: Int) = Result(source, false, "$message (line ${lineOf(pos)})", features)
 
-        if (source.startsWith("﻿")) i = 1
+        if (source.startsWith("\uFEFF")) i = 1
         while (i < n) {
             val c = source[i]
             when {

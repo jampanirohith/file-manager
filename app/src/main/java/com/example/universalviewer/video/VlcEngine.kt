@@ -196,10 +196,6 @@ class VlcEngine(private val context: Context, private val callbacks: Callbacks) 
         val type = when (mode) {
             VideoLogic.AspectMode.FIT -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
             VideoLogic.AspectMode.FILL_CROP -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
-            VideoLogic.AspectMode.STRETCH -> MediaPlayer.ScaleType.SURFACE_FILL
-            VideoLogic.AspectMode.RATIO_16_9 -> MediaPlayer.ScaleType.SURFACE_16_9
-            VideoLogic.AspectMode.RATIO_4_3 -> MediaPlayer.ScaleType.SURFACE_4_3
-            VideoLogic.AspectMode.ORIGINAL -> MediaPlayer.ScaleType.SURFACE_ORIGINAL
         }
         player?.setVideoScale(type)
     }

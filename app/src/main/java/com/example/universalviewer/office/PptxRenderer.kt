@@ -57,7 +57,7 @@ internal class PptxRenderer(private val pkg: OfficePackage, private val encoder:
 
     fun render(theme: OfficeTheme, all: Boolean, only: Int): String {
         budget = Budget(); imgs = ImageCache(pkg, encoder, budget); uid = 0
-        val sb = StringBuilder("<div class=\"deck\">")
+        val sb = StringBuilder(if (all) "<div class=\"deck\">" else "<div class=\"deck one\">")
         val range = if (all) slideParts.indices else (only.coerceIn(0, max(slideParts.size - 1, 0))..only.coerceIn(0, max(slideParts.size - 1, 0)))
         for (i in range) {
             if (budget.exhausted) break
@@ -640,6 +640,8 @@ internal class PptxRenderer(private val pkg: OfficePackage, private val encoder:
         const val TOP = 12.0
         private val CSS = """
             .deck{width:960px;margin:0 auto;padding:12px 0 0}
+            .deck.one{min-height:100vh;box-sizing:border-box;padding:0;display:flex;flex-direction:column;justify-content:center}
+            .deck.one .slide{margin:0}
             .slide{position:relative;width:960px;height:%H%;margin:0 0 16px;overflow:hidden;font-family:'Carlito',Calibri,sans-serif;color:#000}
             .a{position:absolute}
             .sv{position:absolute;left:0;top:0;overflow:visible}

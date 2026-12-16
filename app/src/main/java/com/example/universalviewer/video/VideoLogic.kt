@@ -99,16 +99,46 @@ object VideoLogic {
 
     // ---- aspect ---------------------------------------------------------------------------------------------------
 
+    /**
+     * The two everyday ways to fill the screen: the whole picture in its true proportions (with black bars where the shapes
+     * differ), or cropped to fill. Stretch, fixed 16:9 / 4:3 and 1:1 pixel sizes distort or mislead and are not offered; a value
+     * saved by an older version for one of them reads back as [FIT].
+     */
     enum class AspectMode(val label: String) {
         FIT("Fit (original proportions)"),
-        FILL_CROP("Crop to fill"),
-        STRETCH("Stretch to fill (distorts)"),
-        RATIO_16_9("16:9"),
-        RATIO_4_3("4:3"),
-        ORIGINAL("Original size");
+        FILL_CROP("Fill (crop the edges)");
 
-        companion object { fun of(i: Int) = values().getOrElse(i) { FIT } }
+        companion object {
+            fun of(i: Int) = values().getOrElse(i) { FIT }
+        }
     }
+
+    // ---- touch gestures -------------------------------------------------------------------------------------
+
+    enum class DragAxis { UNDECIDED, HORIZONTAL, VERTICAL }
+
+    /**
+     * Which way a drag is going, decided once from its *total* travel since the finger landed (the first few pixels of a
+     * gesture are noise). Nothing happens until the finger has moved [slop] and one direction clearly dominates, so a vertical
+     * brightness / volume swipe with a slightly sideways start never turns into a seek, and a diagonal wobble does nothing.
+     */
+    fun decideAxis(totalDx: Float, totalDy: Float, slop: Float): DragAxis {
+        val ax = kotlin.math.abs(totalDx)
+        val ay = kotlin.math.abs(totalDy)
+        if (maxOf(ax, ay) < slop) return DragAxis.UNDECIDED
+        return when {
+            ax > ay * 1.25f -> DragAxis.HORIZONTAL
+            ay > ax * 1.25f -> DragAxis.VERTICAL
+            else -> DragAxis.UNDECIDED
+        }
+    }
+
+    /**
+     * How much of the timeline a swipe across the full screen width covers. A fixed span makes long films crawl and short clips
+     * lurch; this scales with the duration within sensible limits (30 s to 3 min), and falls back to 90 s while it is unknown.
+     */
+    fun scrubSpanMs(durationMs: Long): Long =
+        if (durationMs <= 0L) 90_000L else (durationMs / 5).coerceIn(30_000L, 180_000L)
 
     /** PiP only accepts ratios between 1:2.39 and 2.39:1. Returns (numerator, denominator) or null when unknown. */
     fun pipRatio(width: Int, height: Int, sarNum: Int = 1, sarDen: Int = 1): Pair<Int, Int>? {

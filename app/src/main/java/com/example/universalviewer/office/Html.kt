@@ -99,7 +99,7 @@ internal object Html {
 }
 
 /** Soft limits so a hostile or enormous document degrades instead of exhausting memory. */
-internal class Budget(val maxChars: Int = 12_000_000, val maxImageBytes: Long = 28L * 1024 * 1024) {
+internal class Budget(val maxChars: Int = 8_000_000, val maxImageBytes: Long = 16L * 1024 * 1024) {
     var chars = 0
     var imageBytes = 0L
     var truncated = false

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- One flat system-style theme: clean white (light). Solid surfaces, one accent, no gradients or glass strokes, no blue. -->
+    <!-- One flat system-style theme: clean white (light). Solid surfaces, ONE accent (violet) used for every highlight, link and control, no gradients or glass strokes, no blue. -->
     <color name="uv_background">#F7F7F7</color>
     <color name="uv_surface">#FFFFFF</color>
     <color name="uv_surface_raised">#F0F0F0</color>
@@ -23,16 +23,16 @@
     <color name="uv_primary">#7B3FCC</color>
     <color name="uv_on_primary">#FFFFFF</color>
     <color name="uv_primary_container">#EBDDFF</color>
-    <color name="uv_secondary">#00695C</color>
+    <color name="uv_secondary">#7B3FCC</color>
     <color name="uv_on_secondary">#FFFFFF</color>
-    <color name="uv_secondary_container">#CFF5EE</color>
+    <color name="uv_secondary_container">#EBDDFF</color>
     <color name="uv_tertiary">#8A4FD6</color>
     <color name="uv_on_surface">#111111</color>
     <color name="uv_on_surface_variant">#5C5C5C</color>
-    <color name="uv_on_surface_tertiary">#7A7A7A</color>
+    <color name="uv_on_surface_tertiary">#6B6B6B</color>
     <color name="uv_outline">#BDBDBD</color>
     <color name="uv_outline_variant">#E0E0E0</color>
-    <color name="uv_link">#00796B</color>
+    <color name="uv_link">#7B3FCC</color>
     <color name="uv_selection">#4D7B3FCC</color>
     <color name="uv_error">#B3261E</color>
     <color name="uv_on_error">#FFFFFF</color>

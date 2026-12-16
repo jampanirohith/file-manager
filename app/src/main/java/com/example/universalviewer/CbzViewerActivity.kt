@@ -95,7 +95,7 @@ class CbzViewerActivity : AppCompatActivity() {
 
         val toolbar = ViewerUi.toolbar(
             this, fileName, true,
-            onBack = { finish() },
+            onBack = { BackPolicy.up(this) },
             onShare = { ViewerUtils.share(this, uri, fileName) },
             onInfo = { ViewerUtils.showFileInfo(this, uri, "Pages: ${pages.size}") },
             onOpenWith = { ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName)) },
@@ -123,6 +123,7 @@ class CbzViewerActivity : AppCompatActivity() {
         }
         scrubber = SeekBar(this).apply {
             ViewerUi.styleSeekBar(this)
+            contentDescription = "Page"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
                     if (fromUser) pageLabel.text = label(progress.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
@@ -191,10 +192,23 @@ class CbzViewerActivity : AppCompatActivity() {
             main.post {
                 if (destroyed) return@post
                 frame.removeAllViews()
+                val noPages = e is IllegalStateException && e.message?.startsWith("No page images") == true
                 frame.addView(
-                    ViewerUi.errorScreen(this, "Couldn't open this comic.\n\n${e.message ?: e.javaClass.simpleName}") {
-                        ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName))
-                    },
+                    ViewerUi.problemScreen(
+                        this,
+                        if (noPages) "No pages found" else "Couldn't open this comic",
+                        if (noPages) "This archive doesn't contain any page images this viewer can show."
+                        else "The archive may be damaged, encrypted, or no longer shared with this app.",
+                        listOf(
+                            ViewerUi.ProblemAction("Try again", primary = true) {
+                                frame.removeAllViews()
+                                frame.addView(ViewerUi.loadingScreen(this, "Preparing comic…"), ViewGroup.LayoutParams(-1, -1))
+                                Thread({ open() }, "uv-cbz-open").start()
+                            },
+                            ViewerUi.ProblemAction("Open with another app") { ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName)) }
+                        ),
+                        details = "Reason: ${Redact.error(e)}\nFile: ${Redact.name(fileName)}"
+                    ),
                     ViewGroup.LayoutParams(-1, -1)
                 )
             }
@@ -327,7 +341,7 @@ class CbzViewerActivity : AppCompatActivity() {
                 setBackgroundColor(ViewerUtils.BACKGROUND)
                 contentDescription = "Comic page"
                 onTapFraction = { tapped(it) }
-                if (!single) setFit(ZoomImageView.Fit.WIDTH)
+                // Continuous mode sizes each page's slot to the picture's own proportions, so "whole picture" is also "full width".
             }
             return Holder(image)
         }

@@ -23,7 +23,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import com.example.universalviewer.html.HtmlAssets
 import java.io.ByteArrayInputStream
@@ -88,14 +87,14 @@ class HtmlViewerActivity : AppCompatActivity() {
         val toolbar = ViewerUi.toolbar(
             this, fileName, true,
             subtitle = ViewerUtils.subtitleFor(this, fileUri, fileName),
-            onBack = { finish() },
+            onBack = { BackPolicy.up(this) },
             onShare = { ViewerUtils.share(this, fileUri, fileName) },
             onInfo = { ViewerUtils.showFileInfo(this, fileUri, modeSummary()) },
             onOpenWith = { ViewerUtils.openWithAnotherApp(this, fileUri, FileTypeDetector.mimeForName(fileName)) },
             onSaveToDownloads = { ViewerUtils.saveToDownloads(this, fileUri, fileName) },
-            // Zoom, source/rendered and reload are in the dock. Everything about what a page may load or run sits behind
-            // one entry so the menu stays short and script execution is never a one-tap default.
-            menu = listOf(MenuAction("page_options", "Page options", R.drawable.ic_settings, subtitle = "Scripts, online resources, folder") { showPageOptions() })
+            // Built when the menu opens so each row says what its next tap does. Everything about what a page may load or
+            // run sits behind one entry, so script execution is never a one-tap default.
+            menuProvider = { pageMenu() }
         )
         root.addView(toolbar, LinearLayout.LayoutParams(-1, ViewerUtils.dp(this, 56)))
 
@@ -122,31 +121,29 @@ class HtmlViewerActivity : AppCompatActivity() {
         root.addView(hintBar, LinearLayout.LayoutParams(-1, -2).apply {
             val m = ViewerUtils.dp(this@HtmlViewerActivity, 10); setMargins(m, m / 2, m, m / 2)
         })
-        root.addView(FrameLayout(this).apply {
+        webHost = FrameLayout(this).apply {
             setBackgroundColor(ViewerUtils.BACKGROUND)
             addView(webView, FrameLayout.LayoutParams(-1, -1))
-        }, LinearLayout.LayoutParams(-1, 0, 1f))
-        buildDock()
+        }
+        root.addView(webHost, LinearLayout.LayoutParams(-1, 0, 1f))
+        // Pinch zooms the page; assistive services get the same two actions by name instead of on-screen buttons.
+        androidx.core.view.ViewCompat.addAccessibilityAction(webView, "Zoom in") { _, _ -> zoom(1.25f); true }
+        androidx.core.view.ViewCompat.addAccessibilityAction(webView, "Zoom out") { _, _ -> zoom(1f / 1.25f); true }
         setContentView(root)
         loadFile()
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else finish()
-            }
-        })
+        BackPolicy.install(this,
+            BackLayer("web-history", { ::webView.isInitialized && webView.canGoBack() }, { webView.goBack() }))
     }
 
-    private lateinit var sourceButton: ViewerDock.Cell
-    private lateinit var htmlDock: ViewerDock
+    private lateinit var webHost: FrameLayout
+    private var problemView: android.view.View? = null
 
-    private fun buildDock() {
-        htmlDock = ViewerDock(this)
-        htmlDock.button(R.drawable.ic_zoom_out, "Zoom out") { zoom(1f / 1.25f) }
-        htmlDock.button(R.drawable.ic_zoom_in, "Zoom in") { zoom(1.25f) }
-        sourceButton = htmlDock.button(R.drawable.ic_code, "Show page source", caption = "Source") { toggleSource() }
-        htmlDock.button(R.drawable.ic_reload, "Reload") { saveScroll(); render() }
-        htmlDock.button(R.drawable.ic_info, "Page diagnostics", caption = "Details") { showDiagnostics() }
-        htmlDock.attachTo(root)
+    private fun pageMenu(): List<MenuAction> = buildList {
+        add(MenuAction("source", if (sourceMode) "Show rendered page" else "Show page source", if (sourceMode) R.drawable.ic_doc else R.drawable.ic_code) { toggleSource() })
+        add(MenuAction("reload", "Reload", R.drawable.ic_reload) { saveScroll(); render() })
+        add(MenuAction("page_options", "Page options", R.drawable.ic_settings, subtitle = "Scripts, online resources, folder") { showPageOptions() })
+        add(MenuAction("diagnostics", "Page diagnostics", R.drawable.ic_list,
+            subtitle = if (diagnostics.isEmpty()) "Nothing to report" else "${diagnostics.size} notes") { showDiagnostics() })
     }
 
     private fun zoom(factor: Float) {
@@ -175,9 +172,9 @@ class HtmlViewerActivity : AppCompatActivity() {
             runOnUiThread {
                 if (destroyed) return@runOnUiThread
                 if (text == null || text.isBlank()) {
-                    webView.setBackgroundColor(ViewerUtils.BACKGROUND)
-                    webView.loadDataWithBaseURL(null, messagePage("Couldn't read this HTML file."), "text/html", "UTF-8", null)
+                    showProblem(empty = text != null)
                 } else {
+                    clearProblem()
                     html = text
                     loaded = true
                     ViewerStateStore.htmlFolder(this, uri)?.let { useFolder(it) }
@@ -187,9 +184,31 @@ class HtmlViewerActivity : AppCompatActivity() {
         }, "uv-html-load").start()
     }
 
+    private fun showProblem(empty: Boolean) {
+        clearProblem()
+        webView.visibility = android.view.View.INVISIBLE
+        val screen = ViewerUi.problemScreen(
+            this,
+            if (empty) "This page is empty" else "Couldn't read this file",
+            if (empty) "The file has no content to show." else "The file may have been moved or deleted, or it is no longer shared with this app.",
+            listOf(
+                ViewerUi.ProblemAction("Try again", primary = true) { clearProblem(); loadFile() },
+                ViewerUi.ProblemAction("Open with another app") { ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName)) }
+            ),
+            details = "File: ${Redact.name(fileName)}"
+        )
+        problemView = screen
+        webHost.addView(screen, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun clearProblem() {
+        problemView?.let { webHost.removeView(it) }
+        problemView = null
+        webView.visibility = android.view.View.VISIBLE
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun render() {
-        if (::sourceButton.isInitialized) { sourceButton.setImageResource(if (sourceMode) R.drawable.ic_doc else R.drawable.ic_code); sourceButton.setCaption(if (sourceMode) "Page" else "Source") }
         if (!loaded) return
         blockedCount = 0
         val s = webView.settings
@@ -433,10 +452,6 @@ class HtmlViewerActivity : AppCompatActivity() {
         sourceMode = !sourceMode
         saveScroll()
         render()
-        sourceButton.setImageResource(if (sourceMode) R.drawable.ic_doc else R.drawable.ic_code)
-        sourceButton.contentDescription = if (sourceMode) "Show rendered page" else "Show page source"
-        sourceButton.setCaption(if (sourceMode) "Page" else "Source")
-        sourceButton.tooltipText = sourceButton.contentDescription
     }
 
     private fun toggleInteractive() {
@@ -522,11 +537,6 @@ class HtmlViewerActivity : AppCompatActivity() {
             "pre{margin:0;padding:16px;white-space:pre-wrap;word-break:break-word;" +
             "font:13px/1.5 ui-monospace,Menlo,Consolas,monospace}</style></head><body><pre>" +
             android.text.Html.escapeHtml(html) + "</pre></body></html>"
-
-    private fun messagePage(text: String): String =
-        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>" +
-            "<style>:root{color-scheme:${if (UvTheme.dark) "dark" else "light"}}body{margin:0;background:${cssColor(ViewerUtils.BACKGROUND)};color:${cssColor(ViewerUtils.SECONDARY)};font:16px sans-serif;" +
-            "display:flex;align-items:center;justify-content:center;height:100vh}</style></head><body>" + text + "</body></html>"
 
     private fun saveScroll() {
         if (::webView.isInitialized && !sourceMode) ViewerStateStore.saveTextScrollY(this, uri, webView.scrollY)

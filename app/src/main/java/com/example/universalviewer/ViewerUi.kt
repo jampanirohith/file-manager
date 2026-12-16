@@ -26,7 +26,6 @@ import android.widget.PopupWindow
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.ComponentActivity
-import androidx.activity.OnBackPressedCallback
 import androidx.annotation.DrawableRes
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.ContextCompat
@@ -141,6 +140,29 @@ object ViewerUi {
     fun icon(context: Context, @DrawableRes res: Int, tint: Int = UvPalette.from(context).foreground): Drawable? =
         ContextCompat.getDrawable(context, res)?.mutate()?.also { it.setTint(tint) }
 
+    // ---- Motion ----------------------------------------------------------------------------
+
+    /**
+     * Fades [view] in or out and keeps its visibility truthful (GONE once it has faded out, so it never takes touches).
+     * Safe to call repeatedly; the latest call wins. With [animate] false the change is immediate.
+     */
+    fun fade(view: View, show: Boolean, animate: Boolean = true, durationMs: Long = 160L) {
+        view.animate().cancel()
+        if (!animate) {
+            view.alpha = 1f
+            view.visibility = if (show) View.VISIBLE else View.GONE
+            return
+        }
+        if (show) {
+            if (view.visibility != View.VISIBLE) { view.alpha = 0f; view.visibility = View.VISIBLE }
+            view.animate().alpha(1f).setDuration(durationMs).start()
+        } else if (view.visibility == View.VISIBLE) {
+            view.animate().alpha(0f).setDuration(durationMs).withEndAction {
+                if (view.alpha == 0f) { view.visibility = View.GONE; view.alpha = 1f }
+            }.start()
+        }
+    }
+
     // ---- Window insets ---------------------------------------------------------------------
 
     /** Draw behind the system bars. Pair with [padForSystemBars]. */
@@ -175,20 +197,8 @@ object ViewerUi {
         ViewCompat.requestApplyInsets(view)
     }
 
-    /**
-     * File viewers are commonly the root activity of an Android document task because MainActivity
-     * forwards the open intent and immediately finishes. Android's default Back behavior can therefore
-     * send that task to the background instead of dismissing the viewer. Register this before any
-     * screen-specific Back callback; later callbacks (PDF selection, ZIP navigation, video sheets)
-     * take precedence and can still handle their own transient state.
-     */
-    fun installFinishOnBack(activity: ComponentActivity) {
-        activity.onBackPressedDispatcher.addCallback(activity, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                activity.finish()
-            }
-        })
-    }
+    /** The simplest viewers have no transient layers: Back closes them. Anything with layers calls [BackPolicy.install] itself. */
+    fun installFinishOnBack(activity: ComponentActivity) = BackPolicy.install(activity)
 
     // ---- Top bar -------------------------------------------------------------------------------------
 
@@ -696,5 +706,102 @@ object ViewerUi {
             setPadding(0, dp(context, 14), 0, 0)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         return column
+    }
+
+    // ---- Problem screen ------------------------------------------------------------------------------
+
+    /** One button on a [problemScreen]. */
+    class ProblemAction(val label: String, val primary: Boolean = false, val onClick: () -> Unit)
+
+    /** A quiet text-only button with a 48dp touch target (secondary actions such as "Details"). */
+    fun textButton(context: Context, label: String, onClick: () -> Unit): TextView {
+        val p = UvPalette.from(context)
+        return TextView(context).apply {
+            text = label
+            textSize = 14f
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(p.link)
+            minHeight = dp(context, 48)
+            minimumHeight = dp(context, 48)
+            background = ripple(context, null, 24, p.ripple)
+            setPadding(dp(context, 16), 0, dp(context, 16), 0)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+    }
+
+    /**
+     * The one failure screen: an icon, a plain-language title and explanation, the ways out as buttons (the first primary one is the
+     * recommended next step) and, only on request, technical [details]. Never shows a stack trace. [details] must already be redacted.
+     */
+    fun problemScreen(
+        context: Context,
+        title: String,
+        message: String,
+        actions: List<ProblemAction>,
+        details: String? = null,
+        @DrawableRes iconRes: Int = R.drawable.ic_info
+    ): View {
+        val p = UvPalette.from(context)
+        val buttonWidth = minOf(dp(context, 360), context.resources.displayMetrics.widthPixels - dp(context, 48))
+        val column = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(context, 24), dp(context, 24), dp(context, 24), dp(context, 24))
+        }
+        column.addView(ImageView(context).apply {
+            setImageResource(iconRes)
+            imageTintList = ColorStateList.valueOf(p.secondary)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(p.surfaceRaised) }
+            setPadding(dp(context, 16), dp(context, 16), dp(context, 16), dp(context, 16))
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(context, 64), dp(context, 64)).apply { bottomMargin = dp(context, 20) })
+        column.addView(TextView(context).apply {
+            text = title
+            textSize = 20f
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(p.foreground)
+            ViewCompat.setAccessibilityHeading(this, true)
+        }, LinearLayout.LayoutParams(buttonWidth, ViewGroup.LayoutParams.WRAP_CONTENT))
+        column.addView(TextView(context).apply {
+            text = message
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.2f)
+            setTextColor(p.secondary)
+        }, LinearLayout.LayoutParams(buttonWidth, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(context, 8) })
+        for (action in actions) {
+            column.addView(pillButton(context, action.label, action.primary) { action.onClick() },
+                LinearLayout.LayoutParams(buttonWidth, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(context, 12) })
+        }
+        if (!details.isNullOrBlank()) {
+            val detailView = TextView(context).apply {
+                text = details
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                setTextColor(p.secondary)
+                setTextIsSelectable(true)
+                background = glassBackground(context, 12)
+                setPadding(dp(context, 12), dp(context, 12), dp(context, 12), dp(context, 12))
+                visibility = View.GONE
+            }
+            lateinit var toggle: TextView
+            toggle = textButton(context, "Show details") {
+                val show = detailView.visibility != View.VISIBLE
+                detailView.visibility = if (show) View.VISIBLE else View.GONE
+                toggle.text = if (show) "Hide details" else "Show details"
+            }
+            column.addView(toggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(context, 8) })
+            column.addView(detailView, LinearLayout.LayoutParams(buttonWidth, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(context, 4) })
+        }
+        return ScrollView(context).apply {
+            isFillViewport = true
+            background = appBackground(context)
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
     }
 }

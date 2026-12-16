@@ -9,6 +9,8 @@ Libraries used by the app
 - Material Components for Android: Apache-2.0 (Theme components)
 - AndroidX Media3 (ExoPlayer, Session) 1.7.1: Apache-2.0 (Music playback, media session, notification)
 - LibVLC for Android (org.videolan.android:libvlc-all): LGPL-2.1-or-later (Video playback engine)
+- Apache Commons Compress 1.28.0 (with its dependencies Commons IO, Commons Lang and Commons Codec): Apache-2.0 (Reading 7z archives)
+- XZ for Java 1.12 (org.tukaani:xz): 0BSD / public domain (LZMA and LZMA2 decoding for 7z archives)
 - Kotlin standard library: Apache-2.0 (Language runtime)
 
 Everything else in the module (PDF structure reader, Markdown parser, JSON/CSV/XML/RTF/Office readers, archive policy, hex and large-text readers, code lexer) is original code written for this app.

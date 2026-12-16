@@ -3,18 +3,21 @@ package com.example.universalviewer.pdf
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.animation.ValueAnimator
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.LruCache
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.widget.OverScroller
 import com.example.universalviewer.R
 import kotlin.math.abs
@@ -29,8 +32,22 @@ import kotlin.math.roundToInt
 /** Supplies page geometry, pixels, text and links to [PdfDocView]. Render calls happen on the view's render thread. */
 interface PdfPageProvider {
     val pageCount: Int
-    /** Page size in points with rotation applied; must be stable for the lifetime of the document. */
+    /**
+     * Page size in points with rotation applied. A page whose real size is not known yet ([isSizeKnown]) reports an estimate;
+     * once known the size never changes again.
+     */
     fun pageSize(page: Int): Pair<Float, Float>
+    fun pageWidth(page: Int): Float = pageSize(page).first
+    fun pageHeight(page: Int): Float = pageSize(page).second
+    /** Every page's size for a re-layout, each page's width and height read together. */
+    fun sizesInto(widths: FloatArray, heights: FloatArray) {
+        for (i in 0 until minOf(pageCount, widths.size, heights.size)) { val (w, h) = pageSize(i); widths[i] = w; heights[i] = h }
+    }
+    fun isSizeKnown(page: Int): Boolean = true
+    /** Learns the real size of [page]. True when it differs from the estimate, i.e. the layout must be refreshed. Render thread only. */
+    fun measure(page: Int): Boolean = false
+    /** The nearest page to [around] whose size is still unknown, or -1 when all are known. */
+    fun nextUnmeasured(around: Int): Int = -1
     /** Renders the region (left, top, width, height) of [page] at [scale] pixels per point. May return null on failure/cancel. */
     fun renderRegion(page: Int, scale: Float, left: Int, top: Int, width: Int, height: Int): Bitmap?
     /** Text of the page (blocking, called off the UI thread), or null when the page has no usable text layer. */
@@ -42,23 +59,22 @@ interface PdfPageProvider {
 class PdfViewState(val page: Int, val yFraction: Float, val xFraction: Float, val zoom: Float)
 
 /**
- * One scrolling, zooming surface for a whole PDF. Pages keep their real proportions (the view never stretches a page);
- * the layout mode only decides the common scale. Pixels come from tiles rendered on demand at the current zoom, so
- * memory stays bounded however far the user zooms. Search hits and the text selection are drawn transiently on top.
+ * One scrolling, zooming surface for a whole PDF. Pages keep their real proportions (the view never stretches a page) and are
+ * always as wide as the screen ([PdfLayoutMath]); there is no layout choice. Pixels come from tiles rendered on demand at the
+ * current zoom, so memory stays bounded however far the user zooms. Search hits and the text selection are drawn transiently on top.
+ *
+ * Page sizes arrive progressively (see [PdfPageProvider.measure]): the view starts with an estimate for every page and the render
+ * thread corrects it page by page, nearest first. Each correction re-lays out the pages and puts the reader's position back on
+ * the page they were reading, so nothing visible jumps.
+ *
+ * Chrome floats over the document instead of shrinking it: [contentInsetTop] / [contentInsetBottom] leave room above the first and
+ * below the last page for bars that cover the view, so showing or hiding them never resizes the view, re-lays out the pages or
+ * discards a rendered tile. The view also draws its own fast-scroll handle and the selection handles.
  */
 class PdfDocView(context: Context) : View(context) {
 
-    enum class Fit(val label: String) {
-        RELATIVE("Relative page sizes"),
-        WIDTH("Fit width"),
-        PAGE("Fit page")
-    }
-
     var provider: PdfPageProvider? = null
         private set
-
-    var fit: Fit = Fit.RELATIVE
-        set(value) { if (field != value) { val s = state(); field = value; relayout(); restore(PdfViewState(s.page, s.yFraction, 0.5f, 1f)) } }
 
     var onPageChanged: ((Int) -> Unit)? = null
     var onLink: ((PdfLink) -> Unit)? = null
@@ -68,6 +84,19 @@ class PdfDocView(context: Context) : View(context) {
     var onRenderError: ((Int) -> Unit)? = null
     var onNoTextLayer: (() -> Unit)? = null
 
+    /** Screen-space room (px) kept free above the first page and below the last one for bars that float over this view. */
+    var contentInsetTop = 0
+        set(value) { if (field != value) { field = value; clamp(); invalidate(); scheduleTiles() } }
+    var contentInsetBottom = 0
+        set(value) { if (field != value) { field = value; clamp(); invalidate(); scheduleTiles() } }
+
+    /** Colours supplied by the host's theme. */
+    var thumbColor: Int = 0xFF8A8A8A.toInt()
+    var handleColor: Int = 0xFF6750A4.toInt()
+    /** The page indicator beside the scroll handle: a raised chip in the app's surface colours, readable over white pages and dark backdrops. */
+    var indicatorFill: Int = 0xFF2B2B2B.toInt()
+    var indicatorText: Int = 0xFFFFFFFF.toInt()
+
     var zoom = 1f
         private set
 
@@ -76,18 +105,19 @@ class PdfDocView(context: Context) : View(context) {
     private val gap = 10f * density
     private val handler = Handler(Looper.getMainLooper())
 
-    // layout at zoom = 1, in px
+    // layout at zoom = 1, in px (see PdfLayoutMath)
     private var tops = FloatArray(0)
     private var dispW = FloatArray(0)
     private var dispH = FloatArray(0)
     private var scales = FloatArray(0)   // px per point at zoom 1
     private var contentW = 0f
     private var contentH = 0f
+    private var layoutModel: PdfLayoutMath.Layout? = null
 
     private var scrollXf = 0f
     private var scrollYf = 0f
     private val scroller = OverScroller(context)
-    private var lastReportedPage = -1
+    @Volatile private var lastReportedPage = -1
     private var pendingState: PdfViewState? = null
 
     private val paper = Paint().apply { color = Color.WHITE }
@@ -97,6 +127,8 @@ class PdfDocView(context: Context) : View(context) {
     private val currentSearchPaint = Paint().apply { color = 0x99FF9800.toInt() }
     // Selection uses the same selected-text colour as editable fields and other themed controls.
     private val selectionPaint = Paint().apply { color = context.getColor(R.color.uv_selection) }
+    private val thumbPaint = Paint().apply { isAntiAlias = true }
+    private val handlePaint = Paint().apply { isAntiAlias = true }
 
     // ---- caches and render worker ---------------------------------------------------------------------------
 
@@ -109,12 +141,21 @@ class PdfDocView(context: Context) : View(context) {
     private val tiles = object : LruCache<TileKey, Bitmap>(tileBytes) {
         override fun sizeOf(key: TileKey, value: Bitmap) = value.byteCount
     }
-    private val baseCache = object : LruCache<Int, Bitmap>((tileBytes / 3)) {
+    private val baseCache = object : LruCache<Int, Bitmap>((tileBytes / 2)) {
         override fun sizeOf(key: Int, value: Bitmap) = value.byteCount
     }
 
     private val lock = Object()
     private var wanted: List<Any> = emptyList()   // TileKey or Int (base page)
+    private var wantedSet: HashSet<Any> = HashSet()
+    /** Pages around the screen whose previews are worth keeping when they arrive; anything further is stale by the time it is drawn. */
+    @Volatile private var usefulFirst = 0
+    @Volatile private var usefulLast = -1
+    private val oomAttempts = HashMap<Any, Int>()
+
+    /** Renders thrown away because the reader had already moved on; for diagnostics and tests. */
+    @Volatile var discardedStale = 0
+        private set
     private val failed = HashSet<Any>()
     @Volatile private var released = false
     private var worker: Thread? = null
@@ -149,6 +190,8 @@ class PdfDocView(context: Context) : View(context) {
         released = true
         synchronized(lock) { lock.notifyAll() }
         worker?.interrupt()
+        zoomAnimator?.cancel()
+        handler.removeCallbacks(sizesRunnable); handler.removeCallbacks(scheduleRunnable)
         textExecutor.shutdownNow()
         tiles.evictAll(); baseCache.evictAll()
     }
@@ -174,7 +217,10 @@ class PdfDocView(context: Context) : View(context) {
         clamp(); onViewportChanged(); invalidate()
     }
 
-    fun currentPage(): Int = if (tops.isEmpty()) 0 else pageAtContentY((scrollYf + height / 2f) / zoom)
+    /** Height of the part of the view not covered by the floating bars. */
+    private val bandHeight: Float get() = max(1f, (height - contentInsetTop - contentInsetBottom).toFloat())
+
+    fun currentPage(): Int = if (tops.isEmpty()) 0 else pageAtContentY((scrollYf + bandHeight / 2f) / zoom)
 
     fun scrollToPage(page: Int, yFractionInPage: Float = 0f) {
         if (tops.isEmpty()) return
@@ -193,7 +239,8 @@ class PdfDocView(context: Context) : View(context) {
         val y = pageTop + rect.top * s
         val x = rect.left * s + (contentW * zoom - dispW[p] * zoom) / 2f
         scroller.forceFinished(true)
-        if (y < scrollYf + height * 0.15f || y + rect.height * s > scrollYf + height * 0.85f) scrollYf = y - height * 0.3f
+        val band = bandHeight
+        if (y < scrollYf + band * 0.15f || y + rect.height * s > scrollYf + band * 0.85f) scrollYf = y - band * 0.3f
         if (contentW * zoom > width && (x < scrollXf || x + rect.width * s > scrollXf + width)) scrollXf = x - width * 0.2f
         clamp(); onViewportChanged(); invalidate()
     }
@@ -205,11 +252,45 @@ class PdfDocView(context: Context) : View(context) {
 
     fun clearHighlights() = setHighlights(emptyMap(), -1, null)
 
-    /** Zoom in or out around the centre of the view (toolbar / dock buttons). [factor] > 1 zooms in. */
-    fun zoomBy(factor: Float) = zoomAround(zoom * factor, width / 2f, height / 2f)
+    /** Zoom in or out around the centre of the visible area. [factor] > 1 zooms in. */
+    fun zoomBy(factor: Float) = animateZoomTo(zoom * factor, width / 2f, contentInsetTop + bandHeight / 2f)
 
     /** Back to the layout's own scale. */
-    fun resetZoom() = zoomAround(1f, width / 2f, height / 2f)
+    fun resetZoom() = animateZoomTo(1f, width / 2f, contentInsetTop + bandHeight / 2f)
+
+    private var zoomAnimator: ValueAnimator? = null
+
+    /** A short, decelerating zoom around ([fx], [fy]); any touch takes over from it. */
+    private fun animateZoomTo(target: Float, fx: Float, fy: Float) {
+        val to = target.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val from = zoom
+        zoomAnimator?.cancel()
+        scroller.forceFinished(true)
+        if (abs(to - from) < 0.001f || released) return
+        zoomAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 190
+            interpolator = DecelerateInterpolator(1.6f)
+            // Zoom is multiplicative, so interpolate its logarithm: the motion looks even instead of rushing at the start.
+            addUpdateListener { zoomAround(from * (to / from).pow(it.animatedFraction), fx, fy) }
+            start()
+        }
+    }
+
+    /** Bounds (screen px) of the selected text, for the floating action toolbar. Null without a selection. */
+    fun selectionBounds(): RectF? {
+        if (!hasSelection() || selPage !in tops.indices) return null
+        val t = textCache[selPage] ?: return null
+        val rects = t.rectsFor(min(selStart, selEnd), max(selStart, selEnd) + 1)
+        if (rects.isEmpty()) return null
+        val r = pageRect(selPage)
+        val eff = scales[selPage] * zoom
+        val out = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+        for (h in rects) {
+            out.left = min(out.left, r.left + h.left * eff); out.top = min(out.top, r.top + h.top * eff)
+            out.right = max(out.right, r.left + h.right * eff); out.bottom = max(out.bottom, r.top + h.bottom * eff)
+        }
+        return out
+    }
 
     fun canZoomIn(): Boolean = zoom < MAX_ZOOM - 0.001f
 
@@ -269,58 +350,65 @@ class PdfDocView(context: Context) : View(context) {
         val p = provider ?: return
         val n = p.pageCount
         if (n == 0 || width == 0 || height == 0) return
-        tops = FloatArray(n); dispW = FloatArray(n); dispH = FloatArray(n); scales = FloatArray(n)
-        val sizes = List(n) { p.pageSize(it) }
-        val availW = max(1f, width - 2 * margin)
-        val availH = max(1f, height - 2 * margin)
-        val computed = PdfLayoutMath.scales(sizes, availW, availH, when (fit) { Fit.RELATIVE -> PdfLayoutMath.RELATIVE; Fit.WIDTH -> PdfLayoutMath.WIDTH; Fit.PAGE -> PdfLayoutMath.PAGE })
-        var y = gap
-        var maxW = 0f
-        for (i in 0 until n) {
-            val (pw, ph) = sizes[i]
-            val s = computed[i]
-            scales[i] = s
-            dispW[i] = pw * s
-            dispH[i] = ph * s
-            tops[i] = y
-            y += dispH[i] + gap
-            maxW = max(maxW, dispW[i] + 2 * margin)
-        }
-        contentW = max(width.toFloat(), maxW)
-        contentH = y
-        tiles.evictAll()
+        val widths = FloatArray(n)
+        val heights = FloatArray(n)
+        p.sizesInto(widths, heights)
+        val l = PdfLayoutMath.layout(widths, heights, width.toFloat(), margin, gap)
+        layoutModel = l
+        tops = l.tops; dispW = l.dispW; dispH = l.dispH; scales = l.scales
+        contentW = l.contentW
+        contentH = l.contentH
+        // Tiles are keyed by page, scale bucket and position in page points, so they stay valid across a relayout (rotation, a
+        // page whose real size arrived): the old ones keep standing in until the new ones arrive instead of the page flashing blank.
         synchronized(lock) { failed.clear() }
     }
 
-    private fun pageAtContentY(cy: Float): Int {
-        var lo = 0; var hi = tops.size - 1
-        while (lo < hi) {
-            val mid = (lo + hi + 1) ushr 1
-            if (tops[mid] - gap / 2f <= cy) lo = mid else hi = mid - 1
-        }
-        return lo
+    // ---- progressive page sizes -----------------------------------------------------------------------------------
+
+    private val sizesPending = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val sizesRunnable = Runnable { sizesPending.set(false); if (!released) onSizesChanged() }
+
+    /** Render thread: some page's real size differs from the estimate. Coalesced, so a burst of pages causes one re-layout. */
+    private fun noteSizesChanged() {
+        if (sizesPending.compareAndSet(false, true)) handler.postDelayed(sizesRunnable, SIZES_COALESCE_MS)
     }
+
+    /** Main thread. Re-lays out with the newly learned sizes and keeps the reader on the same page, the same fraction down it. */
+    private fun onSizesChanged() {
+        val old = layoutModel
+        if (old == null || width == 0) { relayout(); return }
+        val anchor = PdfLayoutMath.anchorOf(old, gap, scrollYf / zoom)
+        scroller.forceFinished(true)
+        relayout()
+        val now = layoutModel ?: return
+        scrollYf = PdfLayoutMath.offsetOf(now, anchor) * zoom
+        clamp(); onViewportChanged(); invalidate()
+    }
+
+    private fun pageAtContentY(cy: Float): Int = PdfLayoutMath.pageAt(tops, gap, cy)
 
     private fun clamp() {
         val maxX = max(0f, contentW * zoom - width)
-        val maxY = max(0f, contentH * zoom - height)
+        val maxY = maxScrollY()
         scrollXf = scrollXf.coerceIn(0f, maxX)
         scrollYf = scrollYf.coerceIn(0f, maxY)
     }
+
+    private fun maxScrollY(): Float = max(0f, contentH * zoom - bandHeight)
 
     private fun contentLeft(): Float = if (contentW * zoom < width) (width - contentW * zoom) / 2f else 0f
 
     private fun pageRect(i: Int): RectF {
         val z = zoom
         val x = contentLeft() - scrollXf + (contentW - dispW[i]) / 2f * z
-        val y = tops[i] * z - scrollYf
+        val y = tops[i] * z - scrollYf + contentInsetTop
         return RectF(x, y, x + dispW[i] * z, y + dispH[i] * z)
     }
 
     private fun visiblePages(): IntRange {
         if (tops.isEmpty()) return IntRange.EMPTY
-        val first = pageAtContentY(scrollYf / zoom)
-        val last = pageAtContentY((scrollYf + height) / zoom)
+        val first = pageAtContentY((scrollYf - contentInsetTop) / zoom)
+        val last = pageAtContentY((scrollYf - contentInsetTop + height) / zoom)
         return first..last
     }
 
@@ -341,6 +429,8 @@ class PdfDocView(context: Context) : View(context) {
             drawTiles(canvas, i, r)
             drawOverlays(canvas, i, r)
         }
+        drawSelectionHandles(canvas)
+        drawThumb(canvas)
         if (scroller.computeScrollOffset()) {
             scrollXf = scroller.currX.toFloat(); scrollYf = scroller.currY.toFloat()
             clamp(); onViewportChanged(); postInvalidateOnAnimation()
@@ -350,24 +440,35 @@ class PdfDocView(context: Context) : View(context) {
     private fun bucketFor(effectiveScale: Float): Int = (ln(effectiveScale.coerceAtLeast(0.05f).toDouble()) / ln(2.0) * 2.0).roundToInt()
     private fun scaleOfBucket(b: Int): Float = 2.0.pow(b / 2.0).toFloat()
 
+    /**
+     * Draws what is cached for [page]. Tiles of nearby zoom levels (still in the cache from before a pinch or a relayout) go down
+     * first as stand-ins, the exact level last, so zooming sharpens in place instead of dropping to the blurry preview in between.
+     */
     private fun drawTiles(canvas: Canvas, page: Int, r: RectF) {
         val eff = scales[page] * zoom
         val bucket = bucketFor(eff)
+        for (offset in STAND_IN_ORDER) drawBucket(canvas, page, r, eff, bucket + offset)
+        drawBucket(canvas, page, r, eff, bucket)
+    }
+
+    private val tileSrc = Rect()
+    private val tileDst = RectF()
+
+    private fun drawBucket(canvas: Canvas, page: Int, r: RectF, eff: Float, bucket: Int) {
         val s = scaleOfBucket(bucket)
         val ptPerTile = TILE / s
-        val (pw, ph) = provider!!.pageSize(page)
+        val pw = provider!!.pageWidth(page); val ph = provider!!.pageHeight(page)
         val vx0 = max(0f, (0f - r.left) / eff); val vy0 = max(0f, (0f - r.top) / eff)
         val vx1 = min(pw, (width - r.left) / eff); val vy1 = min(ph, (height - r.top) / eff)
         if (vx1 <= vx0 || vy1 <= vy0) return
         val tx0 = floor(vx0 / ptPerTile).toInt(); val tx1 = ceil(vx1 / ptPerTile).toInt() - 1
         val ty0 = floor(vy0 / ptPerTile).toInt(); val ty1 = ceil(vy1 / ptPerTile).toInt() - 1
-        val src = Rect(); val dst = RectF()
         for (ty in ty0..ty1) for (tx in tx0..tx1) {
             val bmp = tiles.get(TileKey(page, bucket, tx, ty)) ?: continue
             val l = tx * ptPerTile; val t = ty * ptPerTile
             val wPt = bmp.width / s; val hPt = bmp.height / s
-            dst.set(r.left + l * eff, r.top + t * eff, r.left + (l + wPt) * eff, r.top + (t + hPt) * eff)
-            canvas.drawBitmap(bmp, null, dst, bitmapPaint)
+            tileDst.set(r.left + l * eff, r.top + t * eff, r.left + (l + wPt) * eff, r.top + (t + hPt) * eff)
+            canvas.drawBitmap(bmp, null, tileDst, bitmapPaint)
         }
     }
 
@@ -391,6 +492,8 @@ class PdfDocView(context: Context) : View(context) {
     private fun onViewportChanged() {
         val page = currentPage()
         if (page != lastReportedPage) { lastReportedPage = page; onPageChanged?.invoke(page) }
+        lastScrollAt = SystemClock.uptimeMillis()
+        updateGestureExclusion()
         scheduleTiles()
     }
 
@@ -407,31 +510,37 @@ class PdfDocView(context: Context) : View(context) {
         if (tops.isEmpty() || released) return
         val vis = visiblePages()
         val list = ArrayList<Pair<Float, Any>>()
-        val centerY = height / 2f
+        val centerY = contentInsetTop + bandHeight / 2f
         for (i in max(0, vis.first - 1)..min(tops.size - 1, vis.last + 1)) {
             val r = pageRect(i)
             val dist = abs((r.top + r.bottom) / 2f - centerY)
-            // A low-resolution full-page preview is useful as a fallback, but it must not block the sharp
-            // visible tiles. Defer preview bitmaps until all currently visible tiles have been rendered.
-            list.add((dist + 2_000_000f) to i)
-            if (i < vis.first || i > vis.last) continue
+            val visible = i >= vis.first && i <= vis.last
+            // Three tiers, each ordered by distance from the middle of the screen:
+            //  1. previews of the pages on screen: cheap to render and they fill a page at once, so a fast scroll never shows white;
+            //  2. the sharp tiles of those pages;
+            //  3. previews of the pages just outside, so the next page is already there when it scrolls in.
+            list.add((if (visible) dist else TIER_NEIGHBOUR_PREVIEW + dist) to i)
+            if (!visible) continue
             val eff = scales[i] * zoom
             val bucket = bucketFor(eff)
             val s = scaleOfBucket(bucket)
             val ptPerTile = TILE / s
-            val (pw, ph) = p.pageSize(i)
+            val pw = p.pageWidth(i); val ph = p.pageHeight(i)
             val vx0 = max(0f, (0f - r.left) / eff); val vy0 = max(0f, (0f - r.top) / eff)
             val vx1 = min(pw, (width - r.left) / eff); val vy1 = min(ph, (height - r.top) / eff)
             if (vx1 <= vx0 || vy1 <= vy0) continue
             for (ty in floor(vy0 / ptPerTile).toInt()..ceil(vy1 / ptPerTile).toInt() - 1)
                 for (tx in floor(vx0 / ptPerTile).toInt()..ceil(vx1 / ptPerTile).toInt() - 1) {
                     val cx = r.left + (tx + 0.5f) * ptPerTile * eff; val cy = r.top + (ty + 0.5f) * ptPerTile * eff
-                    list.add((abs(cx - width / 2f) + abs(cy - centerY)) to TileKey(i, bucket, tx, ty))
+                    list.add((TIER_TILE + abs(cx - width / 2f) + abs(cy - centerY)) to TileKey(i, bucket, tx, ty))
                 }
         }
         list.sortBy { it.first }
         val nextWanted = list.map { it.second }
+        usefulFirst = max(0, vis.first - USEFUL_PAGE_MARGIN)
+        usefulLast = min(tops.size - 1, vis.last + USEFUL_PAGE_MARGIN)
         synchronized(lock) {
+            wantedSet = nextWanted.toHashSet()
             // A transient render failure is retried when its page/tile leaves and later re-enters the wanted set.
             // Do not hot-loop on a failing tile while the user remains stationary.
             val previouslyWanted = wanted.toHashSet()
@@ -441,46 +550,113 @@ class PdfDocView(context: Context) : View(context) {
         }
     }
 
+    private fun pageOf(job: Any): Int = when (job) { is TileKey -> job.page; is Int -> job; else -> 0 }
+
+    /** True when some wanted tile or preview is still missing: the render loop prefers it to background size measuring. */
+    private fun hasPendingWork(): Boolean = synchronized(lock) {
+        for (w in wanted) {
+            if (w in failed) continue
+            val have = when (w) { is TileKey -> tiles.get(w) != null; is Int -> baseCache.get(w) != null; else -> true }
+            if (!have) return true
+        }
+        false
+    }
+
+    /** Idle time: learn the real size of the pages nearest the reader, a few at a time, stopping the moment there is drawing to do. */
+    private fun measureIdle(p: PdfPageProvider) {
+        var changed = false
+        val deadline = SystemClock.uptimeMillis() + IDLE_MEASURE_BUDGET_MS
+        var done = 0
+        while (!released && done < IDLE_MEASURE_BATCH && SystemClock.uptimeMillis() < deadline) {
+            val page = p.nextUnmeasured(lastReportedPage.coerceAtLeast(0))
+            if (page < 0) break
+            if (p.measure(page)) changed = true
+            done++
+            if (hasPendingWork()) break
+        }
+        if (changed) noteSizesChanged()
+    }
+
+    /** A render result is worth keeping only if the reader can still use it: it is wanted now, or it is a nearby page's preview. */
+    private fun stillUseful(job: Any): Boolean = when (job) {
+        is Int -> job in usefulFirst..usefulLast
+        else -> synchronized(lock) { job in wantedSet }
+    }
+
     private fun renderLoop() {
         val p = provider ?: return
         while (!released) {
             var job: Any? = null
+            var idle = false
             synchronized(lock) {
                 for (w in wanted) {
                     if (w in failed) continue
                     val have = when (w) { is TileKey -> tiles.get(w) != null; is Int -> baseCache.get(w) != null; else -> true }
                     if (!have) { job = w; break }
                 }
-                if (job == null) { try { lock.wait(500) } catch (_: InterruptedException) { return } }
+                if (job == null) {
+                    idle = p.nextUnmeasured(lastReportedPage.coerceAtLeast(0)) >= 0
+                    if (!idle) { try { lock.wait(500) } catch (_: InterruptedException) { return } }
+                }
             }
-            val j = job ?: continue
+            val j = job
+            if (j == null) {
+                if (idle) try { measureIdle(p) } catch (_: Exception) { }
+                continue
+            }
             try {
+                // A page's real size is learned right before it is drawn; the open page then serves the render that follows.
+                val pg = pageOf(j)
+                if (!p.isSizeKnown(pg)) {
+                    if (p.measure(pg)) noteSizesChanged()
+                    // Still unknown (the session is closing): park the piece instead of spinning on it.
+                    if (!p.isSizeKnown(pg)) synchronized(lock) { failed.add(j) }
+                    continue
+                }
                 when (j) {
                     is Int -> {
-                        val (pw, ph) = p.pageSize(j)
+                        val pw = p.pageWidth(j); val ph = p.pageHeight(j)
                         val scale = min(BASE_WIDTH / pw.coerceAtLeast(1f), BASE_MAX_HEIGHT / ph.coerceAtLeast(1f))
                         val bmp = p.renderRegion(j, scale, 0, 0, max(1, (pw * scale).roundToInt()), max(1, (ph * scale).roundToInt()))
-                        if (bmp != null) baseCache.put(j, bmp) else synchronized(lock) { failed.add(j) }
-                        if (bmp == null) post { onRenderError?.invoke(j) }
+                        if (bmp == null) { synchronized(lock) { failed.add(j) }; post { onRenderError?.invoke(j) } }
+                        else if (stillUseful(j)) baseCache.put(j, bmp)
+                        else discardedStale++
                     }
                     is TileKey -> {
                         val s = scaleOfBucket(j.bucket)
-                        val (pw, ph) = p.pageSize(j.page)
+                        val pw = p.pageWidth(j.page); val ph = p.pageHeight(j.page)
                         val left = j.tx * TILE; val top = j.ty * TILE
                         val w = min(TILE.toFloat(), pw * s - left).roundToInt(); val h = min(TILE.toFloat(), ph * s - top).roundToInt()
                         if (w > 0 && h > 0) {
                             val bmp = p.renderRegion(j.page, s, left, top, w, h)
-                            if (bmp != null) tiles.put(j, bmp) else synchronized(lock) { failed.add(j) }
+                            if (bmp == null) synchronized(lock) { failed.add(j) }
+                            else if (stillUseful(j)) tiles.put(j, bmp)
+                            else discardedStale++
                         } else synchronized(lock) { failed.add(j) }
                     }
                 }
+                synchronized(oomAttempts) { oomAttempts.remove(j) }
             } catch (_: OutOfMemoryError) {
-                tiles.evictAll(); synchronized(lock) { failed.add(j) }
+                recoverFromOom(j)
             } catch (_: Exception) {
                 synchronized(lock) { failed.add(j) }
             }
             if (!released) postInvalidate()
         }
+    }
+
+    /**
+     * Out of memory while rendering: give memory back (previews and half of the tile cache, farthest-used first) and try the
+     * same piece again shortly instead of giving up on it for good. Only a piece that fails repeatedly is parked until the reader
+     * moves.
+     */
+    private fun recoverFromOom(job: Any) {
+        baseCache.evictAll()
+        tiles.trimToSize(tileBytes / 3)
+        val tries = synchronized(oomAttempts) { (oomAttempts[job] ?: 0) + 1 }
+        synchronized(oomAttempts) { oomAttempts[job] = tries }
+        if (tries > OOM_RETRIES) synchronized(lock) { failed.add(job) }
+        else try { Thread.sleep(OOM_BACKOFF_MS) } catch (_: InterruptedException) { }
     }
 
     private fun post(r: () -> Unit) { handler.post { if (!released) r() } }
@@ -520,10 +696,14 @@ class PdfDocView(context: Context) : View(context) {
             zoomAround(zoom * d.scaleFactor, d.focusX, d.focusY)
             return true
         }
-    })
+    }).apply {
+        // Double-tap is a zoom toggle and long-press is text selection; a one-finger "quick scale" would fight both.
+        isQuickScaleEnabled = false
+        isStylusScaleEnabled = false
+    }
 
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean { scroller.forceFinished(true); return true }
+        override fun onDown(e: MotionEvent): Boolean { zoomAnimator?.cancel(); scroller.forceFinished(true); return true }
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             if (selecting || pendingLongPress != null || scaleDetector.isInProgress) return true
@@ -534,13 +714,13 @@ class PdfDocView(context: Context) : View(context) {
 
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
             if (selecting) return false
-            scroller.fling(scrollXf.toInt(), scrollYf.toInt(), (-vx).toInt(), (-vy).toInt(), 0, max(0f, contentW * zoom - width).toInt(), 0, max(0f, contentH * zoom - height).toInt())
+            scroller.fling(scrollXf.toInt(), scrollYf.toInt(), (-vx).toInt(), (-vy).toInt(), 0, max(0f, contentW * zoom - width).toInt(), 0, maxScrollY().toInt())
             postInvalidateOnAnimation()
             return true
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            if (zoom > 1.05f) zoomAround(1f, e.x, e.y) else zoomAround(2.5f, e.x, e.y)
+            if (zoom > 1.05f) animateZoomTo(1f, e.x, e.y) else animateZoomTo(DOUBLE_TAP_ZOOM, e.x, e.y)
             return true
         }
 
@@ -602,20 +782,32 @@ class PdfDocView(context: Context) : View(context) {
         val next = target.coerceIn(MIN_ZOOM, MAX_ZOOM)
         if (abs(next - zoom) < 0.0001f) return
         // keep the content point under the focus fixed
+        val fyBand = fy - contentInsetTop
         val cx = (scrollXf + fx - contentLeft()) / zoom
-        val cy = (scrollYf + fy) / zoom
+        val cy = (scrollYf + fyBand) / zoom
         zoom = next
         scrollXf = cx * zoom - fx + contentLeft().let { if (contentW * zoom < width) (width - contentW * zoom) / 2f else 0f }
-        scrollYf = cy * zoom - fy
+        scrollYf = cy * zoom - fyBand
         if (contentW * zoom < width) scrollXf = 0f
         clamp(); onViewportChanged(); onZoomChanged?.invoke(zoom); invalidate()
     }
 
+    /** An assistive-service "click" is the same as a tap on empty page: it shows or hides the controls. */
+    override fun performClick(): Boolean {
+        onTapEmpty?.invoke()
+        return super.performClick()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { touchActive = true; pendingLongPress = null }
+            MotionEvent.ACTION_DOWN -> {
+                touchActive = true; pendingLongPress = null
+                if (startThumbDrag(event) || startHandleDrag(event)) return true
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touchActive = false
         }
+        if (thumbDragging) { dragThumb(event); return true }
+        if (handleDrag != 0) { dragHandle(event); return true }
         if (selecting && event.actionMasked == MotionEvent.ACTION_MOVE && event.pointerCount == 1) {
             val hit = hitTest(event.x, event.y)
             if (hit != null && hit.first == selPage) {
@@ -644,7 +836,7 @@ class PdfDocView(context: Context) : View(context) {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        val page = height * 0.9f
+        val page = bandHeight * 0.9f
         when (keyCode) {
             KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_SPACE -> scrollYf += page
             KeyEvent.KEYCODE_PAGE_UP -> scrollYf -= page
@@ -653,19 +845,259 @@ class PdfDocView(context: Context) : View(context) {
             KeyEvent.KEYCODE_DPAD_RIGHT -> scrollXf += width * 0.1f
             KeyEvent.KEYCODE_DPAD_LEFT -> scrollXf -= width * 0.1f
             KeyEvent.KEYCODE_MOVE_HOME -> scrollYf = 0f
-            KeyEvent.KEYCODE_MOVE_END -> scrollYf = contentH * zoom
-            KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS -> { zoomAround(zoom * 1.25f, width / 2f, height / 2f); return true }
-            KeyEvent.KEYCODE_MINUS -> { zoomAround(zoom / 1.25f, width / 2f, height / 2f); return true }
+            KeyEvent.KEYCODE_MOVE_END -> scrollYf = maxScrollY()
+            KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS -> { zoomBy(1.25f); return true }
+            KeyEvent.KEYCODE_MINUS -> { zoomBy(1f / 1.25f); return true }
             else -> return super.onKeyDown(keyCode, event)
         }
         clamp(); onViewportChanged(); invalidate()
         return true
     }
 
+    // ---- fast-scroll handle -----------------------------------------------------------------------------------
+
+    private var lastScrollAt = 0L
+    private var thumbDragging = false
+
+    /** 0..1: fully visible while scrolling or dragged, then fades. Zero when the document fits in a couple of screens. */
+    private fun thumbAlpha(): Float {
+        if (tops.isEmpty() || contentH * zoom < bandHeight * THUMB_MIN_SCREENS) return 0f
+        if (thumbDragging) return 1f
+        val idle = SystemClock.uptimeMillis() - lastScrollAt
+        return when {
+            idle < THUMB_HOLD_MS -> 1f
+            idle < THUMB_HOLD_MS + THUMB_FADE_MS -> 1f - (idle - THUMB_HOLD_MS) / THUMB_FADE_MS.toFloat()
+            else -> 0f
+        }
+    }
+
+    private fun thumbHeight() = THUMB_HEIGHT_DP * density
+
+    private fun thumbTrack(): Pair<Float, Float> {
+        val pad = 6f * density
+        val top = contentInsetTop + pad
+        val bottom = height - contentInsetBottom - pad
+        return top to max(top + thumbHeight(), bottom)
+    }
+
+    private fun thumbTop(): Float {
+        val (top, bottom) = thumbTrack()
+        val range = maxScrollY()
+        val f = if (range <= 0f) 0f else (scrollYf / range).coerceIn(0f, 1f)
+        return top + f * (bottom - top - thumbHeight())
+    }
+
+    private val indicatorPaint = Paint().apply { isAntiAlias = true }
+    private val indicatorTextPaint = Paint().apply {
+        isAntiAlias = true
+        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        textAlign = Paint.Align.CENTER
+    }
+    private val indicatorRect = RectF()
+
+    private fun drawThumb(canvas: Canvas) {
+        val a = thumbAlpha()
+        if (a <= 0.01f) {
+            if (exclusionActive) clearGestureExclusion()
+            return
+        }
+        val w = (if (thumbDragging) 8f else 4f) * density
+        val right = width - 3f * density
+        val top = thumbTop()
+        thumbPaint.color = withAlpha(thumbColor, a)
+        canvas.drawRoundRect(right - w, top, right, top + thumbHeight(), w / 2f, w / 2f, thumbPaint)
+        drawPageIndicator(canvas, a, top, right - w)
+        if (!thumbDragging) postInvalidateOnAnimation()   // keep animating until it has faded out
+    }
+
+    /**
+     * "12 / 345" beside the handle while it is visible: it rides along with the handle (never fixed at the bottom of the screen),
+     * uses the app's surface colours with a soft shadow so it reads over a white page and a dark backdrop alike, and fades with
+     * the handle. It is purely visual: touches pass through it to the document.
+     */
+    private fun drawPageIndicator(canvas: Canvas, alpha: Float, thumbTop: Float, thumbLeft: Float) {
+        val total = provider?.pageCount ?: return
+        if (total <= 1) return
+        val label = "${currentPage() + 1} / $total"
+        indicatorTextPaint.textSize = 14f * density
+        indicatorTextPaint.color = withAlpha(indicatorText, alpha)
+        val textW = indicatorTextPaint.measureText(label)
+        val padX = 14f * density
+        val boxW = textW + 2 * padX
+        val boxH = 34f * density
+        val gapToThumb = 12f * density
+        val minTop = contentInsetTop + 6f * density
+        val maxTop = (height - contentInsetBottom - boxH - 6f * density).coerceAtLeast(minTop)
+        val boxTop = (thumbTop + thumbHeight() / 2f - boxH / 2f).coerceIn(minTop, maxTop)
+        val boxRight = thumbLeft - gapToThumb
+        indicatorRect.set(boxRight - boxW, boxTop, boxRight, boxTop + boxH)
+        indicatorPaint.color = withAlpha(indicatorFill, alpha)
+        indicatorPaint.setShadowLayer(6f * density, 0f, 2f * density, withAlpha(0x66000000, alpha))
+        canvas.drawRoundRect(indicatorRect, boxH / 2f, boxH / 2f, indicatorPaint)
+        indicatorPaint.clearShadowLayer()
+        val baseline = indicatorRect.centerY() - (indicatorTextPaint.descent() + indicatorTextPaint.ascent()) / 2f
+        canvas.drawText(label, indicatorRect.centerX(), baseline, indicatorTextPaint)
+    }
+
+    private fun withAlpha(color: Int, a: Float): Int =
+        (color and 0x00FFFFFF) or (((color ushr 24) * a).toInt().coerceIn(0, 255) shl 24)
+
+    // ---- system back-gesture exclusion -------------------------------------------------------------------------
+
+    private val exclusionRect = Rect()
+    private var exclusionActive = false
+
+    /**
+     * The handle sits at the screen edge where Android's back gesture starts. While the handle is on screen, that strip (just the
+     * handle's height) is excluded from the system gesture so dragging it never turns into Back. Cleared again when it fades.
+     */
+    private fun updateGestureExclusion() {
+        if (android.os.Build.VERSION.SDK_INT < 29 || width == 0) return
+        if (thumbAlpha() < 0.05f) { if (exclusionActive) clearGestureExclusion(); return }
+        val top = thumbTop() - 14f * density
+        exclusionRect.set((width - THUMB_GRAB_DP * density).toInt(), top.toInt().coerceAtLeast(0), width, (top + thumbHeight() + 28f * density).toInt().coerceAtMost(height))
+        systemGestureExclusionRects = listOf(exclusionRect)
+        exclusionActive = true
+    }
+
+    private fun clearGestureExclusion() {
+        if (android.os.Build.VERSION.SDK_INT >= 29) systemGestureExclusionRects = emptyList()
+        exclusionActive = false
+    }
+
+    private fun startThumbDrag(e: MotionEvent): Boolean {
+        if (thumbAlpha() < 0.05f || e.x < width - THUMB_GRAB_DP * density) return false
+        val top = thumbTop()
+        val slop = 14f * density
+        if (e.y < top - slop || e.y > top + thumbHeight() + slop) return false
+        thumbDragging = true
+        zoomAnimator?.cancel(); scroller.forceFinished(true)
+        parent?.requestDisallowInterceptTouchEvent(true)
+        invalidate()
+        return true
+    }
+
+    private fun dragThumb(e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val (top, bottom) = thumbTrack()
+                val usable = max(1f, bottom - top - thumbHeight())
+                val f = ((e.y - top - thumbHeight() / 2f) / usable).coerceIn(0f, 1f)
+                scrollYf = f * maxScrollY()
+                clamp(); onViewportChanged(); invalidate()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                thumbDragging = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                lastScrollAt = SystemClock.uptimeMillis()
+                invalidate()
+            }
+        }
+    }
+
+    // ---- selection handles --------------------------------------------------------------------------------------
+
+    private var handleDrag = 0   // 0 none, 1 start handle, 2 end handle
+
+    /** Screen position of the start (1) or end (2) handle's anchor: the bottom edge of the first / last selected character. */
+    private fun handleAnchor(which: Int): Pair<Float, Float>? {
+        if (!hasSelection() || selecting || selPage !in tops.indices) return null
+        val t = textCache[selPage] ?: return null
+        val a = min(selStart, selEnd); val b = max(selStart, selEnd) + 1
+        val rects = t.rectsFor(a, b)
+        if (rects.isEmpty()) return null
+        val r = pageRect(selPage)
+        val eff = scales[selPage] * zoom
+        return if (which == 1) (r.left + rects.first().left * eff) to (r.top + rects.first().bottom * eff)
+        else (r.left + rects.last().right * eff) to (r.top + rects.last().bottom * eff)
+    }
+
+    private fun drawSelectionHandles(canvas: Canvas) {
+        handlePaint.color = handleColor
+        val radius = HANDLE_RADIUS_DP * density
+        for (which in 1..2) {
+            val (x, y) = handleAnchor(which) ?: continue
+            if (y < contentInsetTop - radius || y > height) continue
+            canvas.drawRect(x - 1f * density, y, x + 1f * density, y + radius * 0.6f, handlePaint)
+            canvas.drawCircle(x, y + radius * 1.4f, radius, handlePaint)
+        }
+    }
+
+    private fun startHandleDrag(e: MotionEvent): Boolean {
+        val reach = HANDLE_REACH_DP * density
+        val radius = HANDLE_RADIUS_DP * density
+        var best = 0
+        var bestDistance = reach
+        for (which in 1..2) {
+            val (x, y) = handleAnchor(which) ?: continue
+            val d = Math.hypot((e.x - x).toDouble(), (e.y - (y + radius * 1.4f)).toDouble()).toFloat()
+            if (d <= bestDistance) { best = which; bestDistance = d }
+        }
+        if (best == 0) return false
+        // Normalise so the start index is never after the end index while a handle moves.
+        val lo = min(selStart, selEnd); val hi = max(selStart, selEnd)
+        selStart = lo; selEnd = hi
+        handleDrag = best
+        parent?.requestDisallowInterceptTouchEvent(true)
+        return true
+    }
+
+    private fun dragHandle(e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                // Aim a little above the finger so the handle does not hide the character being selected.
+                val hit = hitTest(e.x, e.y - HANDLE_AIM_DP * density)
+                if (hit != null && hit.first == selPage) {
+                    val t = textCache[selPage] ?: return
+                    val idx = t.nearestChar(hit.second, hit.third, SELECTION_DRAG_RADIUS_PT)
+                    if (idx >= 0) {
+                        if (handleDrag == 1) selStart = min(idx, selEnd) else selEnd = max(idx, selStart)
+                        invalidate()
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                handleDrag = 0
+                parent?.requestDisallowInterceptTouchEvent(false)
+                onSelectionChanged?.invoke(selectedText())
+                invalidate()
+            }
+        }
+    }
+
     init {
         isFocusable = true
         isFocusableInTouchMode = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    // ---- accessibility: the scroll handle and page-by-page navigation without touch gestures ----------------------
+
+    override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = "android.widget.ScrollView"
+        val total = provider?.pageCount ?: 0
+        if (total > 1) {
+            info.isScrollable = true
+            // Swipe-with-two-fingers and the screen reader's own scroll actions move by one screenful, like the page-down key.
+            info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+            info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+        }
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean {
+        when (action) {
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> scrollByScreen(1)
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> scrollByScreen(-1)
+            else -> return super.performAccessibilityAction(action, arguments)
+        }
+        return true
+    }
+
+    private fun scrollByScreen(direction: Int) {
+        scroller.forceFinished(true)
+        scrollYf += direction * bandHeight * 0.9f
+        clamp(); onViewportChanged(); invalidate()
     }
 
     /** Backdrop behind pages; the host sets it from the theme. Pages themselves are never tinted. */
@@ -678,7 +1110,27 @@ class PdfDocView(context: Context) : View(context) {
         private const val TILE = 512
         private const val BASE_WIDTH = 560f
         private const val BASE_MAX_HEIGHT = 900f
+        private const val TIER_TILE = 1_000_000f
+        private const val TIER_NEIGHBOUR_PREVIEW = 2_000_000f
+        /** Zoom levels (half-octave buckets) drawn as stand-ins beneath the exact one, lowest quality first. */
+        private val STAND_IN_ORDER = intArrayOf(-2, -1, 2, 1)
+        const val DOUBLE_TAP_ZOOM = 2.5f
+        private const val THUMB_MIN_SCREENS = 2.5f
+        private const val THUMB_HEIGHT_DP = 48f
+        /** Touch target of the scroll handle: 48 dp wide, however thin it is drawn. */
+        private const val THUMB_GRAB_DP = 48f
+        private const val THUMB_HOLD_MS = 1100L
+        private const val THUMB_FADE_MS = 300L
+        private const val HANDLE_RADIUS_DP = 8f
+        private const val HANDLE_REACH_DP = 30f
+        private const val HANDLE_AIM_DP = 30f
         private const val SELECTION_HIT_RADIUS_PT = 40f
         private const val SELECTION_DRAG_RADIUS_PT = 72f
+        private const val SIZES_COALESCE_MS = 48L
+        private const val IDLE_MEASURE_BATCH = 6
+        private const val IDLE_MEASURE_BUDGET_MS = 24L
+        private const val USEFUL_PAGE_MARGIN = 2
+        private const val OOM_RETRIES = 2
+        private const val OOM_BACKOFF_MS = 350L
     }
 }

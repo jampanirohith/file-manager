@@ -25,6 +25,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
+import com.example.universalviewer.util.BoundedRead
 
 /**
  * Picture viewer.
@@ -54,13 +55,10 @@ class ImageViewerActivity : AppCompatActivity() {
     private lateinit var content: FrameLayout
     private lateinit var toolbar: Toolbar
     private var topBar: FrameLayout? = null
-    private lateinit var dock: ViewerDock
-    private lateinit var counterCell: ViewerDock.Cell
-    private lateinit var zoomOutCell: ViewerDock.Cell
-    private lateinit var zoomInCell: ViewerDock.Cell
-    private lateinit var fitCell: ViewerDock.Cell
-    private lateinit var bottomStack: LinearLayout
+    private lateinit var siblingHost: FrameLayout
     private lateinit var siblingBanner: LinearLayout
+    private lateinit var hint: HintPill
+    private var siblingOffered = false
     private var svgView: WebView? = null
     private var awaitingAccess = false
     private var siblingCheckedFor: Uri? = null
@@ -101,13 +99,13 @@ class ImageViewerActivity : AppCompatActivity() {
 
         toolbar = ViewerUi.toolbar(
             this, currentName, dark = ViewerUtils.isDarkTheme(this),
-            onBack = { finish() },
+            onBack = { BackPolicy.up(this) },
             onShare = { ViewerUtils.share(this, current, currentName) },
             onInfo = { ViewerUtils.showFileInfo(this, current, imageDetails()) },
             onOpenWith = { ViewerUtils.openWithAnotherApp(this, current, FileTypeDetector.mimeForName(currentName)) },
             onSaveToDownloads = { ViewerUtils.saveToDownloads(this, current, currentName) },
-            menuProvider = { folderMenu() },
-            subtitle = ViewerUtils.subtitleFor(this, current, currentName),
+            menuProvider = { viewerMenu() },
+            subtitle = subtitleLine(),
             transparent = true
         )
         topBar = FrameLayout(this).apply {
@@ -117,7 +115,8 @@ class ImageViewerActivity : AppCompatActivity() {
         ViewerUi.padForSystemBars(topBar!!, top = true, bottom = false)
         root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        buildBottomBar()
+        hint = HintPill(root, bottomMarginDp = 24)
+        buildSiblingBanner()
         prevButton = ViewerUi.iconButton(this, R.drawable.ic_prev, "Previous image", 48, 24) { step(-1) }.apply {
             background = ViewerUi.ripple(this@ImageViewerActivity, ViewerUi.overlayBackground(this@ImageViewerActivity, 24), 24)
             visibility = View.GONE
@@ -133,40 +132,56 @@ class ImageViewerActivity : AppCompatActivity() {
         checkSiblings(manual = false)
     }
 
-    // ---- Bottom bar and folder photos ------------------------------------------------------------------------
+    // ---- Menu, collection chrome and folder photos -------------------------------------------------------------
 
-    private fun buildBottomBar() {
+    /** "3 / 12 · 2.4 MB · Today": the position in the collection leads, so there is no separate counter on screen. */
+    private fun subtitleLine(): String {
+        val base = ViewerUtils.subtitleFor(this, current, currentName)
+        return if (items.size > 1) "${CollectionPolicy.counter(index, items.size)} · $base" else base
+    }
+
+    /**
+     * The offer to read the other photos in this folder. It floats over the picture (never a bar), appears only while the
+     * controls are shown, and goes away for good when dismissed twice.
+     */
+    private fun buildSiblingBanner() {
         val p = UvPalette.from(this)
-        bottomStack = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(p.bar) }
         siblingBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = ViewerUi.glassBackground(this@ImageViewerActivity, 16, raised = true)
-            setPadding(dp(14), dp(4), dp(4), dp(4))
-            visibility = View.GONE
+            elevation = dp(4).toFloat()
+            setPadding(dp(16), dp(4), dp(4), dp(4))
         }
         siblingBanner.addView(TextView(this).apply {
             text = "See the other photos in this folder"
             textSize = 14f
             setTextColor(p.foreground)
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        siblingBanner.addView(ViewerUi.pillButton(this, "Allow", primary = true) { requestSiblingAccess() }, LinearLayout.LayoutParams(-2, dp(36)))
-        siblingBanner.addView(ViewerUi.iconButton(this, R.drawable.ic_close, "Not now", 40, 20) {
-            ViewerStateStore.dismissSiblingPrompt(this); siblingBanner.visibility = View.GONE
+        siblingBanner.addView(ViewerUi.pillButton(this, "Allow", primary = true) { requestSiblingAccess() }, LinearLayout.LayoutParams(-2, dp(44)))
+        siblingBanner.addView(ViewerUi.iconButton(this, R.drawable.ic_close, "Not now", 48, 20) {
+            ViewerStateStore.dismissSiblingPrompt(this)
+            siblingOffered = false
+            syncSiblingBanner()
         })
-        bottomStack.addView(siblingBanner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(10), dp(8), dp(10), dp(4)) })
+        siblingHost = FrameLayout(this)
+        val width = minOf(resources.displayMetrics.widthPixels - dp(24), dp(480))
+        siblingHost.addView(siblingBanner, FrameLayout.LayoutParams(width, -2, Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
+        ViewerUi.padForSystemBars(siblingHost, top = false, bottom = true)
+        root.addView(siblingHost, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        syncSiblingBanner()
+    }
 
-        dock = ViewerDock(this)
-        counterCell = dock.label(minWidthDp = 56, caption = "Photo")
-        counterCell.visibility = View.GONE
-        zoomOutCell = dock.button(R.drawable.ic_zoom_out, "Zoom out", caption = "Zoom out") { zoomImage(1f / 1.5f) }
-        zoomInCell = dock.button(R.drawable.ic_zoom_in, "Zoom in", caption = "Zoom in") { zoomImage(1.5f) }
-        fitCell = dock.button(R.drawable.ic_fit_page, "Fit", caption = "Fit") { toggleFit() }
-        dock.button(R.drawable.ic_rotate, "Rotate", caption = "Rotate") { rotate() }
-        dock.button(R.drawable.ic_info, "Picture details", caption = "Details") { ViewerUtils.showFileInfo(this, current, imageDetails()) }
-        bottomStack.addView(dock.view, LinearLayout.LayoutParams(-1, dp(60)))
-        ViewerUi.padForSystemBars(bottomStack, top = false, bottom = true)
-        root.addView(bottomStack, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+    private fun syncSiblingBanner() {
+        val show = siblingOffered && barsVisible
+        siblingBanner.visibility = if (show) View.VISIBLE else View.GONE
+        siblingHost.visibility = if (show) View.VISIBLE else View.GONE
+    }
+
+    /** Zoom has no on-screen buttons (pinch and double-tap do it); assistive services get the same actions by name instead. */
+    private fun installZoomActions(view: View) {
+        androidx.core.view.ViewCompat.addAccessibilityAction(view, "Zoom in") { _, _ -> zoomImage(1.5f); true }
+        androidx.core.view.ViewCompat.addAccessibilityAction(view, "Zoom out") { _, _ -> zoomImage(1f / 1.5f); true }
     }
 
     private fun zoomImage(factor: Float) {
@@ -174,32 +189,29 @@ class ImageViewerActivity : AppCompatActivity() {
         svgView?.let { try { it.zoomBy(factor) } catch (_: Exception) { } }
     }
 
-    private fun syncZoomCells() {
-        val z = zoomView
-        if (z != null) { dock.setEnabled(zoomOutCell, z.canZoomOut()); dock.setEnabled(zoomInCell, z.canZoomIn()) }
-        else { dock.setEnabled(zoomOutCell, svgView != null); dock.setEnabled(zoomInCell, svgView != null) }
-        val width = zoomView?.fitMode == ZoomImageView.Fit.WIDTH
-        fitCell.setImageResource(if (width) R.drawable.ic_fit_width else R.drawable.ic_fit_page)
-        fitCell.contentDescription = if (width) "Fit: width. Tap to fit the screen." else "Fit: screen. Tap to fit the width."
-        dock.setEnabled(fitCell, zoomView != null)
-    }
-
     private fun refreshCollectionChrome() {
         val multi = items.size > 1
-        counterCell.visibility = if (multi) View.VISIBLE else View.GONE
-        counterCell.setValue(CollectionPolicy.counter(index, items.size))
-        counterCell.setCaption(folderName?.let { if (it.length > 9) it.take(8) + "…" else it } ?: "Photo")
-        prevButton.visibility = if (multi && barsVisible) View.VISIBLE else View.GONE
-        nextButton.visibility = prevButton.visibility
+        toolbar.subtitle = subtitleLine()
+        val arrows = if (multi && barsVisible) View.VISIBLE else View.GONE
+        prevButton.visibility = arrows
+        nextButton.visibility = arrows
     }
 
-    private fun folderMenu(): List<MenuAction> {
+    /**
+     * Rotate is the picture's own action. When a single picture was opened (no collection yet), one "Browse folder" row finds the
+     * pictures next to it: straight away when the app may read the folder, through the system folder picker otherwise. A
+     * collection already has its neighbours, so the row is absent. There is no fit / zoom-mode row: the picture always starts
+     * whole on screen and pinch or double-tap does the rest.
+     */
+    private fun viewerMenu(): List<MenuAction> {
         val out = ArrayList<MenuAction>()
-        val granted = SiblingFiles.hasAccess(this)
-        if (items.size < 2) out += MenuAction("folder_photos", "Photos in this folder", R.drawable.ic_image,
-            subtitle = if (granted) null else "Needs access to all files") { checkSiblings(manual = true) }
-        out += MenuAction("choose_folder", "Choose a folder…", R.drawable.ic_folder_open) { folderPicker.launch(null) }
+        if (zoomView != null) out += MenuAction("rotate", "Rotate", R.drawable.ic_rotate) { rotate() }
+        if (items.size < 2) out += MenuAction("browse_folder", "Browse folder", R.drawable.ic_folder_open) { browseFolder() }
         return out
+    }
+
+    private fun browseFolder() {
+        if (SiblingFiles.hasAccess(this)) checkSiblings(manual = true) else folderPicker.launch(null)
     }
 
     /** Looks for the other pictures beside the opened one. Silent unless [manual]; never blocks the picture. */
@@ -217,7 +229,8 @@ class ImageViewerActivity : AppCompatActivity() {
                     if (isDestroyed || current != opened) return@runOnUiThread
                     if (r != null) {
                         items = r.uris; index = r.position; folderName = r.folderLabel
-                        siblingBanner.visibility = View.GONE
+                        siblingOffered = false
+                        syncSiblingBanner()
                         refreshCollectionChrome()
                         if (manual) Toast.makeText(this, "${r.uris.size} photos in this folder", Toast.LENGTH_SHORT).show()
                     } else if (manual) {
@@ -229,7 +242,7 @@ class ImageViewerActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isDestroyed || current != opened) return@runOnUiThread
                     if (manual) { if (resolvable) requestSiblingAccess() else folderPicker.launch(null) }
-                    else if (resolvable && ViewerStateStore.siblingPromptDismissals(this) < 2) siblingBanner.visibility = View.VISIBLE
+                    else if (resolvable && ViewerStateStore.siblingPromptDismissals(this) < 2) { siblingOffered = true; syncSiblingBanner() }
                 }
             }
         }.start()
@@ -288,10 +301,9 @@ class ImageViewerActivity : AppCompatActivity() {
         imageWidth = 0; imageHeight = 0
         content.removeAllViews()
         toolbar.title = currentName
-        toolbar.subtitle = ViewerUtils.subtitleFor(this, current, currentName)
         svgView = null
         refreshCollectionChrome()
-        syncZoomCells()
+        if (!barsVisible && items.size > 1) hint.show(CollectionPolicy.counter(index, items.size), 900)
         if (FileTypeDetector.extensionOf(currentName) == "svg") openSvg(content, current) else openRaster(content, current, currentName)
     }
 
@@ -350,35 +362,20 @@ class ImageViewerActivity : AppCompatActivity() {
         zoomView?.rotateClockwise()
     }
 
-    private fun toggleFit() {
-        val view = zoomView ?: return
-        val next = if (view.fitMode == ZoomImageView.Fit.SCREEN) ZoomImageView.Fit.WIDTH else ZoomImageView.Fit.SCREEN
-        view.setFit(next)
-        ViewerStateStore.saveImageFit(this, if (next == ZoomImageView.Fit.WIDTH) 1 else 0)
-        syncZoomCells()
-    }
-
-    /** Tap the picture to hide or show the top bar and the collection controls. */
+    /** Tap the picture to hide or show every control, system bars included, so the picture has the whole screen. */
     private fun toggleBar() {
-        val bar = topBar ?: return
         barsVisible = !barsVisible
-        val multi = items.size > 1
-        bar.animate().alpha(if (barsVisible) 1f else 0f).setDuration(160).withEndAction {
-            bar.visibility = if (barsVisible) View.VISIBLE else View.GONE
-        }.start()
-        if (barsVisible) bar.visibility = View.VISIBLE
-        val v = if (barsVisible && multi) View.VISIBLE else View.GONE
-        prevButton.visibility = v; nextButton.visibility = v
-        bottomStack.animate().alpha(if (barsVisible) 1f else 0f).setDuration(160).withEndAction {
-            bottomStack.visibility = if (barsVisible) View.VISIBLE else View.GONE
-        }.start()
-        if (barsVisible) bottomStack.visibility = View.VISIBLE
+        topBar?.let { ViewerUi.fade(it, barsVisible) }
+        refreshCollectionChrome()
+        syncSiblingBanner()
+        if (barsVisible) ViewerUtils.exitImmersive(window, root) else ViewerUtils.enterImmersive(window, root)
     }
 
     private fun imageDetails(): String {
         val sizeText = ImageFacts.describe(imageWidth, imageHeight, exif, null)
         val position = if (items.size > 1) "Position\n${CollectionPolicy.counter(index, items.size)}" else ""
-        return listOf(sizeText, position).filter { it.isNotEmpty() }.joinToString("\n\n")
+        val folder = folderName?.let { "Folder\n$it" } ?: ""
+        return listOf(sizeText, position, folder).filter { it.isNotEmpty() }.joinToString("\n\n")
     }
 
     private fun showFailure(container: FrameLayout, fileUri: Uri, fileName: String) {
@@ -398,11 +395,9 @@ class ImageViewerActivity : AppCompatActivity() {
         val imageView = ZoomImageView(this).apply {
             background = null
             contentDescription = "Image"
-            setFit(if (ViewerStateStore.imageFit(this@ImageViewerActivity) == 1) ZoomImageView.Fit.WIDTH else ZoomImageView.Fit.SCREEN)
         }
         zoomView = imageView
-        imageView.onZoomChanged = { syncZoomCells() }
-        syncZoomCells()
+        installZoomActions(imageView)
         imageView.onSingleTap = { toggleBar() }
         imageView.onSwipe = { direction -> step(direction) }
         container.addView(imageView, FrameLayout.LayoutParams(-1, -1))
@@ -458,18 +453,29 @@ class ImageViewerActivity : AppCompatActivity() {
             webViewClient = WebViewClient()
         }
         svgView = webView
-        syncZoomCells()
+        installZoomActions(webView)
         container.addView(webView, FrameLayout.LayoutParams(-1, -1))
         Thread {
+            var tooLarge = false
             val text = try {
-                contentResolver.openInputStream(fileUri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                contentResolver.openInputStream(fileUri)?.use { input ->
+                    val bytes = BoundedRead.readAtMost(input, BoundedRead.MAX_SVG_BYTES)
+                    if (bytes == null) { tooLarge = true; null } else String(bytes, Charsets.UTF_8)
+                }
             } catch (_: Exception) { null }
             runOnUiThread {
                 if (token != loadToken || isDestroyed) return@runOnUiThread
                 if (text != null) {
                     webView.loadDataWithBaseURL("about:blank", text, "image/svg+xml", "UTF-8", null)
                 } else {
-                    webView.loadData("<h3 style='color:white'>Couldn't open SVG</h3>", "text/html", "UTF-8")
+                    val message = if (tooLarge) "This SVG is larger than ${BoundedRead.MAX_SVG_BYTES / (1024 * 1024)} MB, which is too large to draw safely here."
+                    else "Couldn't open this SVG. The file may be damaged or no longer available."
+                    container.removeAllViews()
+                    svgView = null
+                    container.addView(
+                        ViewerUi.errorScreen(this, message) { ViewerUtils.openWithAnotherApp(this, fileUri, FileTypeDetector.mimeForName(currentName)) },
+                        FrameLayout.LayoutParams(-1, -1)
+                    )
                 }
             }
         }.start()
@@ -477,6 +483,7 @@ class ImageViewerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         loadToken++
+        hint.release()
         regionSource?.close()
         regionSource = null
         super.onDestroy()

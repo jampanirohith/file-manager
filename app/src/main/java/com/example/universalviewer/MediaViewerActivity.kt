@@ -57,7 +57,6 @@ class MediaViewerActivity : AppCompatActivity() {
     private var positionLabel: TextView? = null
     private var durationLabel: TextView? = null
     private var playButton: ImageButton? = null
-    private var speedChip: TextView? = null
     private var shuffleButton: ImageButton? = null
     private var repeatButton: ImageButton? = null
     private var artIsPlaceholder = true
@@ -95,16 +94,20 @@ class MediaViewerActivity : AppCompatActivity() {
         val toolbar = ViewerUi.toolbar(
             this, fileName, true,
             subtitle = ViewerUtils.subtitleFor(this, uri, fileName),
-            onBack = { finish() },
+            onBack = { BackPolicy.up(this) },
             onShare = { ViewerUtils.share(this, uri, fileName) },
             onInfo = { ViewerUtils.showFileInfo(this, uri, trackDetails()) },
             onOpenWith = { ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName)) },
             onSaveToDownloads = { ViewerUtils.saveToDownloads(this, uri, fileName) },
-            menu = listOf(
-                MenuAction("queue_add", "Add files to queue", R.drawable.ic_queue_add) { queuePicker.launch(arrayOf("audio/*")) },
-                MenuAction("speed", "Playback speed", R.drawable.ic_speed) { showSpeedDialog() },
-                MenuAction("stop", "Stop playback", R.drawable.ic_pause, destructive = true) { controller?.stop() }
-            )
+            // Evaluated each time the menu opens, so the speed row always shows the speed in effect.
+            menuProvider = {
+                listOf(
+                    MenuAction("queue_add", "Add files to queue", R.drawable.ic_queue_add) { queuePicker.launch(arrayOf("audio/*")) },
+                    MenuAction("speed", "Playback speed", R.drawable.ic_speed, subtitle = formatSpeed(controller?.playbackParameters?.speed ?: 1f)) { showSpeedDialog() },
+                    MenuAction("sleep", "Sleep timer", R.drawable.ic_timer) { showSleepDialog() },
+                    MenuAction("stop", "Stop playback", R.drawable.ic_pause, destructive = true) { controller?.stop() }
+                )
+            }
         )
         root.addView(toolbar, LinearLayout.LayoutParams(-1, ViewerUtils.dp(this, 56)))
         content = FrameLayout(this)
@@ -155,8 +158,8 @@ class MediaViewerActivity : AppCompatActivity() {
         }
         outer.addView(artistView, LinearLayout.LayoutParams(column, -2).apply { topMargin = dp(2) })
 
-        seekBar = SeekBar(this).apply { ViewerUi.styleSeekBar(this) }
-        outer.addView(seekBar, LinearLayout.LayoutParams(column, dp(40)).apply { topMargin = dp(16) })
+        seekBar = SeekBar(this).apply { ViewerUi.styleSeekBar(this); contentDescription = "Seek" }
+        outer.addView(seekBar, LinearLayout.LayoutParams(column, dp(44)).apply { topMargin = dp(16) })
         val info = LinearLayout(this).apply { setPadding(dp(16), 0, dp(16), 0) }
         positionLabel = label("0:00")
         durationLabel = label("0:00").apply { gravity = Gravity.END }
@@ -181,17 +184,6 @@ class MediaViewerActivity : AppCompatActivity() {
         repeatButton = ViewerUi.iconButton(this, R.drawable.ic_repeat, "Repeat", 48, 24, ViewerUtils.SECONDARY) { cycleRepeatMode() }
         controls.addView(repeatButton)
         outer.addView(controls, LinearLayout.LayoutParams(column, -2).apply { topMargin = dp(8) })
-
-        val options = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            background = ViewerUi.glassBackground(this@MediaViewerActivity, 100)
-            setPadding(dp(8), dp(2), dp(8), dp(2))
-        }
-        options.addView(ViewerUi.iconButton(this, R.drawable.ic_queue_add, "Add to queue", 44, 22, ViewerUtils.SECONDARY) { queuePicker.launch(arrayOf("audio/*")) })
-        speedChip = ViewerUi.chip(this, "1×") { showSpeedDialog() }
-        options.addView(speedChip, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4); marginEnd = dp(4) })
-        options.addView(ViewerUi.iconButton(this, R.drawable.ic_moon, "Sleep timer", 44, 22, ViewerUtils.SECONDARY) { showSleepDialog() })
-        outer.addView(options, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(12) })
 
         seekBar?.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -222,8 +214,16 @@ class MediaViewerActivity : AppCompatActivity() {
 
     private fun updateModeButtons() {
         val c = controller ?: return
-        shuffleButton?.imageTintList = ColorStateList.valueOf(if (c.shuffleModeEnabled) ViewerUtils.ACCENT else ViewerUtils.SECONDARY)
+        shuffleButton?.apply {
+            imageTintList = ColorStateList.valueOf(if (c.shuffleModeEnabled) ViewerUtils.ACCENT else ViewerUtils.SECONDARY)
+            contentDescription = if (c.shuffleModeEnabled) "Shuffle on" else "Shuffle off"
+        }
         repeatButton?.apply {
+            contentDescription = when (c.repeatMode) {
+                Player.REPEAT_MODE_ONE -> "Repeat one"
+                Player.REPEAT_MODE_ALL -> "Repeat all"
+                else -> "Repeat off"
+            }
             setImageResource(if (c.repeatMode == Player.REPEAT_MODE_ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat)
             imageTintList = ColorStateList.valueOf(if (c.repeatMode == Player.REPEAT_MODE_OFF) ViewerUtils.SECONDARY else ViewerUtils.ACCENT)
         }
@@ -245,14 +245,13 @@ class MediaViewerActivity : AppCompatActivity() {
                     connected.prepare()
                     connected.play()
                 }
-                speedChip?.text = formatSpeed(connected.playbackParameters.speed)
                 updateMetadata()
                 updateModeButtons()
                 updatePlayButton()
             } catch (e: Exception) {
                 content.removeAllViews()
                 content.addView(
-                    ViewerUi.errorScreen(this, "Couldn't start the music player.\n${e.message ?: e.javaClass.simpleName}") {
+                    ViewerUi.errorScreen(this, "Couldn't start the music player. Close this screen and open the file again.") {
                         ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName))
                     },
                     ViewGroup.LayoutParams(-1, -1)
@@ -300,7 +299,9 @@ class MediaViewerActivity : AppCompatActivity() {
     }
 
     private fun updatePlayButton() {
-        playButton?.setImageResource(if (controller?.isPlaying == true) R.drawable.ic_pause else R.drawable.ic_play)
+        val playing = controller?.isPlaying == true
+        playButton?.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        playButton?.contentDescription = if (playing) "Pause" else "Play"
     }
 
     private fun updateMetadata() {
@@ -357,7 +358,6 @@ class MediaViewerActivity : AppCompatActivity() {
             .setTitle("Playback speed")
             .setSingleChoiceItems(speeds.map { formatSpeed(it) }.toTypedArray(), speeds.indexOfFirst { abs(it - current) < 0.01f }) { dialog, which ->
                 controller?.setPlaybackSpeed(speeds[which])
-                speedChip?.text = formatSpeed(speeds[which])
                 dialog.dismiss()
             }
             .show()

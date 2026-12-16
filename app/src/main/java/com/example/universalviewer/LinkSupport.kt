@@ -34,6 +34,21 @@ object LinkSupport {
         return spannable
     }
 
+    /**
+     * Makes the web links already inside [spannable] tappable, in place and without disturbing its other spans (colours, search
+     * highlights). Same behaviour as [linkify]: tapping asks before anything opens.
+     */
+    fun addLinks(spannable: Spannable) {
+        Linkify.addLinks(spannable, Linkify.WEB_URLS)
+        for (span in spannable.getSpans(0, spannable.length, URLSpan::class.java)) {
+            val start = spannable.getSpanStart(span)
+            val end = spannable.getSpanEnd(span)
+            val url = span.url
+            spannable.removeSpan(span)
+            spannable.setSpan(ConfirmedLink(url), start, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
     /** A tappable span for a link from a rendered document; it asks before opening, exactly like linkified text. */
     fun confirmedSpan(url: String): ClickableSpan = ConfirmedLink(url)
 

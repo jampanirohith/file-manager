@@ -53,6 +53,29 @@ object AndroidSources {
         return spill(context, input, maxSpillBytes, cancelled, spillTag) { }
     }
 
+    /**
+     * A seekable source, or null when the provider only offers a pipe. Never copies anything: for cheap questions (what is in
+     * this ZIP's directory?) where a pipe is better answered by streaming than by staging a copy.
+     */
+    fun openSeekable(context: Context, uri: Uri): RandomAccess? {
+        val afd = try { context.contentResolver.openAssetFileDescriptor(uri, "r") } catch (_: Exception) { null } ?: return null
+        try {
+            val stream = FileInputStream(afd.fileDescriptor)
+            val channel = stream.channel
+            val start = afd.startOffset.coerceAtLeast(0)
+            val declared = afd.length
+            val total = try { channel.size() } catch (_: IOException) { -1L }
+            val seekable = total >= 0 && try { channel.read(ByteBuffer.allocate(1), start); true } catch (_: IOException) { false }
+            if (seekable) {
+                val size = if (declared >= 0) declared else (total - start).coerceAtLeast(0)
+                return ChannelRandomAccess(channel, start, size) { try { afd.close() } catch (_: IOException) { } }
+            }
+        } catch (_: Exception) {
+        }
+        try { afd.close() } catch (_: IOException) { }
+        return null
+    }
+
     private fun spill(
         context: Context,
         input: java.io.InputStream,

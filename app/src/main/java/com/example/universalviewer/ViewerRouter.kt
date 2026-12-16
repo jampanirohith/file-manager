@@ -17,7 +17,16 @@ import com.example.universalviewer.office.OfficeEngine
  */
 object ViewerRouter {
 
-    fun targetFor(context: Context, type: FileType, fileName: String? = null): Class<out Activity> = when (type) {
+    /** Intent extra: the extension an Office/OpenDocument file should be opened as (see [FileTypeDetector.officeExtension]). */
+    const val EXTRA_OFFICE_EXTENSION = "com.example.universalviewer.extra.OFFICE_EXTENSION"
+
+    /** The extension a viewer should treat the file as: the router's content-based answer, else the file name's own. */
+    fun effectiveExtension(intent: Intent, fileName: String): String =
+        intent.getStringExtra(EXTRA_OFFICE_EXTENSION)?.takeIf { it.isNotBlank() } ?: FileTypeDetector.extensionOf(fileName)
+
+    /** [officeExtension] is the content-resolved extension for [FileType.OFFICE] files; without it the file name decides. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun targetFor(context: Context, type: FileType, fileName: String? = null, officeExtension: String? = null): Class<out Activity> = when (type) {
         FileType.IMAGE -> ImageViewerActivity::class.java
         FileType.VIDEO -> VideoViewerActivity::class.java
         FileType.AUDIO -> MediaViewerActivity::class.java
@@ -25,19 +34,24 @@ object ViewerRouter {
         FileType.HTML -> HtmlViewerActivity::class.java
         FileType.MARKDOWN, FileType.JSON, FileType.CSV, FileType.CODE, FileType.TEXT -> TextViewerActivity::class.java
         FileType.ZIP -> ZipViewerActivity::class.java
+        FileType.SEVEN_Z -> SevenZViewerActivity::class.java
         FileType.COMIC -> CbzViewerActivity::class.java
-        FileType.OFFICE -> if (fileName != null && OfficeEngine.supports(FileTypeDetector.extensionOf(fileName))) OfficeViewerActivity::class.java else DocumentViewerActivity::class.java
+        FileType.OFFICE -> {
+            val extension = officeExtension ?: fileName?.let { FileTypeDetector.extensionOf(it) }.orEmpty()
+            if (OfficeEngine.supports(extension)) OfficeViewerActivity::class.java else DocumentViewerActivity::class.java
+        }
         FileType.PACKAGE, FileType.ARCHIVE_OTHER -> DocumentViewerActivity::class.java
         FileType.UNKNOWN -> HexViewerActivity::class.java
     }
 
-    fun forwardIntent(context: Context, uri: Uri, name: String, type: FileType): Intent =
-        Intent(context, targetFor(context, type, name)).apply {
+    fun forwardIntent(context: Context, uri: Uri, name: String, type: FileType, officeExtension: String? = null): Intent =
+        Intent(context, targetFor(context, type, name, officeExtension)).apply {
             action = Intent.ACTION_VIEW
             setDataAndType(uri, FileTypeDetector.mimeForName(name))
             // ClipData helps providers/OEM file managers propagate the read grant to the next activity.
             clipData = ClipData.newRawUri(name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (type == FileType.OFFICE && officeExtension != null) putExtra(EXTRA_OFFICE_EXTENSION, officeExtension)
         }
 
     /**

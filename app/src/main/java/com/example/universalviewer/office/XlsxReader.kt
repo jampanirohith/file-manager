@@ -262,7 +262,7 @@ internal class XlsxReader(private val pkg: OfficePackage, private val encoder: I
     private fun drawing(part: String, m: SheetModel) {
         val root = pkg.bytes(part, 8L * 1024 * 1024)?.let { runCatching { XNode.parse(it) }.getOrNull() } ?: return
         val rels = Rels.read(pkg, part)
-        val budget = Budget(maxImageBytes = 20L * 1024 * 1024)
+        val budget = Budget(maxImageBytes = 12L * 1024 * 1024)
         val imgs = ImageCache(pkg, encoder, budget)
         var count = 0
         for (anchor in root.elements()) {

@@ -2,6 +2,7 @@ package com.example.universalviewer
 
 import android.content.ContentValues
 import android.content.Context
+import androidx.annotation.RequiresApi
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -27,6 +28,7 @@ object DownloadsWriter {
         else writeLegacy(context, safeName, copy)
     }
 
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun writeMediaStore(context: Context, safeName: String, copy: (OutputStream) -> Unit): Result {
         val resolver = context.contentResolver
         val displayName = ShareNaming.uniqueName(safeName, existingNames(context)::contains)
@@ -50,6 +52,7 @@ object DownloadsWriter {
         return Result(destination, displayName, null)
     }
 
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun existingNames(context: Context): Set<String> {
         val names = HashSet<String>()
         runCatching {

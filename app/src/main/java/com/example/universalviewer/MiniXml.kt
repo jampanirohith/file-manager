@@ -20,7 +20,7 @@ object MiniXml {
         val s = xml.toString()
         val n = s.length
         var i = 0
-        if (s.startsWith("﻿")) i = 1
+        if (s.startsWith("\uFEFF")) i = 1
         while (i < n) {
             val lt = s.indexOf('<', i)
             if (lt < 0) {

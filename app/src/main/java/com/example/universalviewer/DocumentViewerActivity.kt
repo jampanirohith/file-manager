@@ -74,14 +74,14 @@ class DocumentViewerActivity : AppCompatActivity() {
         ViewerUi.installFinishOnBack(this)
         uri = ViewerUtils.incomingUri(intent) ?: run { finish(); return }
         fileName = FileTypeDetector.getFileName(this, uri) ?: "Document"
-        extension = FileTypeDetector.extensionOf(fileName)
+        extension = ViewerRouter.effectiveExtension(intent, fileName)
 
         ViewerUi.edgeToEdge(this)
         val root = ViewerUi.root(this, true)
         ViewerUi.padForSystemBars(root)
         val toolbar = ViewerUi.toolbar(
             this, fileName, true,
-            onBack = { finish() },
+            onBack = { BackPolicy.up(this) },
             onShare = { ViewerUtils.share(this, uri, fileName) },
             onInfo = { ViewerUtils.showFileInfo(this, uri) },
             onOpenWith = { openWithOther() },
@@ -116,29 +116,16 @@ class DocumentViewerActivity : AppCompatActivity() {
     }
 
     private fun loadPackage() {
-        val parts = LinkedHashMap<String, String>()
-        var total = 0L
-        var seenEntries = 0
         var notAZip = false
         var tooLarge = false
+        var extraction: OfficeText.Extraction? = null
         try {
             // Central-directory access: only the few XML parts we need are inflated, each capped at MAX_PART_BYTES.
             val source = AndroidSources.open(this, uri, spillTag = "doc")
             val zip = try { ZipArchive.open(source, maxEntries = ArchivePolicy.MAX_ENTRIES) } catch (e: Throwable) { source.close(); throw e }
-            zip.use { archive ->
-                for (entry in archive.entries) {
-                    seenEntries++
-                    val name = ArchivePolicy.safeRelativePath(entry.name)
-                    if (name == null || entry.isDirectory || !OfficeText.wanted(extension, name)) continue
-                    if (entry.encrypted) { notAZip = true; continue }
-                    val bytes = try {
-                        archive.readBytes(entry, OfficeText.MAX_PART_BYTES.toLong())
-                    } catch (e: ZipLimitException) { tooLarge = true; break }
-                    total += bytes.size
-                    if (total > MAX_PACKAGE_BYTES) { tooLarge = true; break }
-                    parts[name] = String(bytes, Charsets.UTF_8)
-                }
-            }
+            extraction = zip.use { archive -> OfficeText.extract(archive, extension, MAX_PACKAGE_BYTES) }
+            notAZip = extraction.notAZip
+            tooLarge = extraction.tooLarge
         } catch (e: ZipFormatException) {
             notAZip = true
         } catch (e: ZipEncryptedException) {
@@ -150,7 +137,8 @@ class DocumentViewerActivity : AppCompatActivity() {
             runOnUiThread { showInfo(problem = "The document's text is too large to read here.") }
             return
         }
-        if (parts.isEmpty()) {
+        val result = extraction?.result
+        if (result == null) {
             val head = readHead(8)
             val ole = head.size >= 4 && head[0] == 0xD0.toByte() && head[1] == 0xCF.toByte() && head[2] == 0x11.toByte() && head[3] == 0xE0.toByte()
             val message = when {
@@ -161,7 +149,6 @@ class DocumentViewerActivity : AppCompatActivity() {
             runOnUiThread { showInfo(problem = message) }
             return
         }
-        val result = OfficeText.parse(extension, parts)
         runOnUiThread {
             when (result) {
                 is OfficeText.Result.Text -> showText(buildText(result.blocks), banner = true)
@@ -398,7 +385,7 @@ class DocumentViewerActivity : AppCompatActivity() {
         "epub" -> "EPUB book" to "Reading EPUB books isn't supported yet. You can browse the files inside it or open it in a reading app."
         "apk" -> "Android package" to "Shown as an archive only. It is never installed or run from here."
         "jar", "aar", "war" -> "Java archive" to "Shown as an archive only. Nothing inside is run."
-        "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst" -> "Archive" to "This archive format isn't supported in this build. Only ZIP and CBZ archives can be browsed."
+        "rar", "tar", "gz", "tgz", "bz2", "xz", "zst" -> "Archive" to "This archive format isn't supported in this build. ZIP, 7z and CBZ archives can be browsed."
         "cbr", "cb7" -> "Comic archive" to "Only CBZ (ZIP-based) comics can be read here."
         else -> (ext.uppercase().ifBlank { "This file" } + " file") to "This viewer has no reader for this file type."
     }

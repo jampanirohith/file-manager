@@ -26,32 +26,80 @@ object OfficeText {
     const val MAX_SHEET_COLUMNS = 500
     const val MAX_PART_BYTES = 32 * 1024 * 1024
 
+    /** Every variant of a format reads like its base format: ".dotm" like ".docx", ".potx" like ".pptx", ".xltx" like ".xlsx". */
+    private fun readerKey(extension: String): String = when (com.example.universalviewer.office.OfficeFormats.familyOf(extension)) {
+        com.example.universalviewer.office.OfficeFormats.Family.WORD -> "docx"
+        com.example.universalviewer.office.OfficeFormats.Family.SHEET -> "xlsx"
+        com.example.universalviewer.office.OfficeFormats.Family.SLIDES -> "pptx"
+        com.example.universalviewer.office.OfficeFormats.Family.ODT -> "odt"
+        com.example.universalviewer.office.OfficeFormats.Family.ODS -> "ods"
+        com.example.universalviewer.office.OfficeFormats.Family.ODP -> "odp"
+        else -> extension
+    }
+
     /** Which package entries [parse] needs for [extension]; lets the caller read only those from the ZIP. */
     fun wanted(extension: String, entryName: String): Boolean {
         val n = entryName.replace('\\', '/')
-        return when (extension) {
-            "docx", "docm", "dotx" -> n == "word/document.xml"
-            "pptx", "pptm", "ppsx" -> n.startsWith("ppt/slides/slide") && n.endsWith(".xml")
-            "xlsx", "xlsm" -> n == "xl/workbook.xml" || n == "xl/_rels/workbook.xml.rels" ||
+        return when (readerKey(extension)) {
+            "docx" -> n == "word/document.xml"
+            "pptx" -> n.startsWith("ppt/slides/slide") && n.endsWith(".xml")
+            "xlsx" -> n == "xl/workbook.xml" || n == "xl/_rels/workbook.xml.rels" ||
                 n == "xl/sharedStrings.xml" || (n.startsWith("xl/worksheets/") && n.endsWith(".xml"))
-            "odt", "ott", "ods", "ots", "odp", "otp" -> n == "content.xml"
+            "odt", "ods", "odp" -> n == "content.xml"
             else -> false
         }
     }
 
-    fun isSupported(extension: String) = extension in setOf(
-        "docx", "docm", "dotx", "pptx", "pptm", "ppsx", "xlsx", "xlsm", "odt", "ott", "ods", "ots", "odp", "otp"
-    )
+    fun isSupported(extension: String) = readerKey(extension) in setOf("docx", "pptx", "xlsx", "odt", "ods", "odp")
+
+    /** True when [result] holds at least one visible character, i.e. a text view would show something. */
+    fun hasContent(result: Result?): Boolean = when (result) {
+        is Result.Text -> result.blocks.any { b ->
+            when (b) {
+                is Block.Para -> b.text.isNotBlank()
+                is Block.Table -> b.rows.any { row -> row.any { it.isNotBlank() } }
+            }
+        }
+        is Result.Spreadsheet -> result.sheets.any { sheet -> sheet.rows.any { row -> row.any { it.isNotBlank() } } }
+        else -> false
+    }
+
+    /** What reading a package for its text produced, and why it may have produced nothing. */
+    class Extraction(val result: Result?, val notAZip: Boolean, val tooLarge: Boolean)
+
+    /**
+     * Reads only the parts [parse] needs from [archive] (each under [MAX_PART_BYTES], all together under [maxTotalBytes]) and
+     * parses them. Shared by the text-only reader and by the layout viewer's "is a text view possible?" check, so both always agree.
+     */
+    fun extract(archive: com.example.universalviewer.zip.ZipArchive, extension: String, maxTotalBytes: Long = 128L * 1024 * 1024): Extraction {
+        val parts = LinkedHashMap<String, String>()
+        var total = 0L
+        var notAZip = false
+        var tooLarge = false
+        for (entry in archive.entries) {
+            val name = ArchivePolicy.safeRelativePath(entry.name)
+            if (name == null || entry.isDirectory || !wanted(extension, name)) continue
+            if (entry.encrypted) { notAZip = true; continue }
+            val bytes = try {
+                archive.readBytes(entry, MAX_PART_BYTES.toLong())
+            } catch (e: com.example.universalviewer.zip.ZipLimitException) { tooLarge = true; break }
+            total += bytes.size
+            if (total > maxTotalBytes) { tooLarge = true; break }
+            parts[name] = String(bytes, Charsets.UTF_8)
+        }
+        if (tooLarge || parts.isEmpty()) return Extraction(null, notAZip, tooLarge)
+        return Extraction(parse(extension, parts), notAZip, false)
+    }
 
     /** [parts] maps entry names (as in the package) to their decoded XML text. */
     fun parse(extension: String, parts: Map<String, String>): Result {
         return try {
-        when (extension) {
-            "docx", "docm", "dotx" -> {
+        when (readerKey(extension)) {
+            "docx" -> {
                 val xml = parts["word/document.xml"] ?: return Result.Failed("word/document.xml is missing")
                 Result.Text(parseDocx(xml))
             }
-            "pptx", "pptm", "ppsx" -> {
+            "pptx" -> {
                 val slides = parts.keys.filter { it.startsWith("ppt/slides/slide") && it.endsWith(".xml") }
                     .sortedWith { a, b -> NaturalSort.compare(a, b) }
                 if (slides.isEmpty()) return Result.Failed("The presentation has no slides")
@@ -62,16 +110,16 @@ object OfficeText {
                 }
                 Result.Text(blocks)
             }
-            "xlsx", "xlsm" -> {
+            "xlsx" -> {
                 val sheets = parseXlsx(parts)
                 if (sheets.isEmpty()) Result.Failed("The workbook has no readable sheets") else Result.Spreadsheet(sheets)
             }
-            "ods", "ots" -> {
+            "ods" -> {
                 val xml = parts["content.xml"] ?: return Result.Failed("content.xml is missing")
                 val sheets = parseOdfSheets(xml)
                 if (sheets.isEmpty()) Result.Failed("The spreadsheet has no readable sheets") else Result.Spreadsheet(sheets)
             }
-            "odt", "ott", "odp", "otp" -> {
+            "odt", "odp" -> {
                 val xml = parts["content.xml"] ?: return Result.Failed("content.xml is missing")
                 Result.Text(parseOdfText(xml))
             }

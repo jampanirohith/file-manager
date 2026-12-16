@@ -12,6 +12,9 @@ import android.graphics.Typeface
  * Read-only code surface with painted line numbers. Line numbers are not part of the
  * underlying text, so copying still copies clean source code rather than the gutter.
  */
+// Not AppCompatTextView on purpose: this view is read-only and paints its own gutter; it uses none of the compat tint, font or
+// auto-size features, so the compat base class would only change how it measures.
+@android.annotation.SuppressLint("AppCompatCustomView")
 class CodeTextView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,

@@ -41,10 +41,11 @@ import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.content.ContextCompat
 import com.example.universalviewer.video.VideoLogic
 import com.example.universalviewer.video.VlcEngine
@@ -61,10 +62,15 @@ import kotlin.math.abs
  * Media3 and the shared playback service. Playback never loads the file into memory: the engine reads it through the
  * content resolver's file descriptor.
  *
+ * Full screen from the first frame: the system bars are hidden as soon as the player opens and stay hidden. The on-screen controls
+ * are a separate, fading layer: showing them never brings the status or navigation bars back (a swipe from the screen edge
+ * reveals them transiently, and they hide again by themselves). The picture may extend behind a camera cut-out; every control sits
+ * inside the safe area.
+ *
  * The controls follow the usual streaming-player vocabulary: tap to show or hide, double-tap either side to skip (taps add
- * up), drag sideways to scrub, drag the left or right half vertically for brightness or volume, a settings sheet for
- * speed, subtitles, audio track and aspect ratio, a lock, picture-in-picture, and previous/next when the video was opened
- * together with others.
+ * up), drag sideways to scrub, drag the left or right half vertically for brightness or volume (the direction is decided once,
+ * so the two never mix), one compact settings sheet (speed, subtitles, audio track when there is a choice, aspect Fit / Fill,
+ * orientation, picture-in-picture, lock), and previous/next when the video was opened together with others.
  */
 class VideoViewerActivity : AppCompatActivity() {
 
@@ -74,7 +80,9 @@ class VideoViewerActivity : AppCompatActivity() {
         private const val CONTROL_REWIND = 1
         private const val CONTROL_PLAY_PAUSE = 2
         private const val CONTROL_FORWARD = 3
-        private const val AUTO_HIDE_MS = 3500L
+        /** Controls fade out this long after the last touch while playing; paused playback keeps them up. */
+        private const val AUTO_HIDE_MS = 2400L
+        private const val CHROME_FADE_MS = 160L
         private const val SKIP_MS = 10_000L
         private const val SLOW_LOAD_MS = 8_000L
         private const val MAX_SUBTITLE_BYTES = 8L * 1024 * 1024
@@ -93,7 +101,6 @@ class VideoViewerActivity : AppCompatActivity() {
     private lateinit var topBar: FrameLayout
     private lateinit var centerRow: LinearLayout
     private lateinit var bottomBar: FrameLayout
-    private lateinit var optionsRow: LinearLayout
     private lateinit var lockHint: ImageButton
     private lateinit var feedback: TextView
     private lateinit var tapFeedback: TextView
@@ -106,18 +113,11 @@ class VideoViewerActivity : AppCompatActivity() {
     private lateinit var positionLabel: TextView
     private lateinit var durationLabel: TextView
     private lateinit var playButton: ImageButton
-    private lateinit var centerPlayButton: ImageButton
-    private lateinit var prevButton: ImageButton
-    private lateinit var nextButton: ImageButton
-    private lateinit var barPrev: ImageButton
-    private lateinit var barNext: ImageButton
     private lateinit var rewButton: ImageButton
     private lateinit var ffButton: ImageButton
-    private lateinit var aspectButton: ImageButton
     private lateinit var volumeBar: LevelBar
     private lateinit var brightnessBar: LevelBar
     private var showRemaining = false
-    private lateinit var speedChip: TextView
     private lateinit var previewCard: LinearLayout
     private lateinit var previewImage: ImageView
     private lateinit var previewTime: TextView
@@ -128,6 +128,7 @@ class VideoViewerActivity : AppCompatActivity() {
     private var controlsVisible = true
     private var locked = false
     private var compact = false
+    private var loading = false
     private var wasPlayingBeforeStop = false
     private var opened = false
     private var started = false
@@ -227,19 +228,16 @@ class VideoViewerActivity : AppCompatActivity() {
 
         engine = VlcEngine(this, engineCallbacks)
         ViewerUi.edgeToEdge(this)
+        allowVideoBehindCutout()
         buildUi()
         setContentView(frame)
+        // Full screen before the first frame, not after an auto-hide timer.
+        enterPlayerImmersive()
         applyOrientation(ViewerStateStore.videoOrientation(this))
         orientationState = ViewerStateStore.videoOrientation(this)
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                when {
-                    sheet.isShowing -> sheet.pop()
-                    locked -> showUnlockHint()
-                    else -> finish()
-                }
-            }
-        })
+        BackPolicy.install(this,
+            BackLayer("sheet", { sheet.isShowing }, { sheet.pop() }),
+            BackLayer("lock", { locked }, { showUnlockHint() }))
         pruneSubtitleCache()
         handler.post(ticker)
     }
@@ -253,6 +251,7 @@ class VideoViewerActivity : AppCompatActivity() {
         videoLayout = VLCVideoLayout(this).apply { setBackgroundColor(Color.BLACK) }
         frame.addView(videoLayout, FrameLayout.LayoutParams(-1, -1))
         frame.addView(GestureLayer(this), FrameLayout.LayoutParams(-1, -1))
+        // No full-screen dim: contrast comes only from the top / bottom gradients and the discs behind the transport buttons.
         sheet = SheetPanel(this, frame)
 
         // Loading: a spinner that always tells the truth, and a way out when it takes long.
@@ -280,23 +279,16 @@ class VideoViewerActivity : AppCompatActivity() {
         loadingBox.addView(loadingAction, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(14) })
         frame.addView(loadingBox, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
 
-        // Top bar. The overlay follows the selected app appearance even though the media canvas stays black.
-        val actions = mutableListOf<ToolbarAction>()
-        if (pipAvailable()) actions += ToolbarAction("Picture in picture", R.drawable.ic_pip) { enterPip() }
-        actions += ToolbarAction("Subtitles", R.drawable.ic_subtitles) { openSubtitles() }
+        // Top bar: back, title, one settings gear and the shared overflow menu. Everything else lives in the settings sheet.
         toolbar = ViewerUi.toolbar(
             this, fileName, ViewerUtils.isDarkTheme(this),
             subtitle = subtitleLine(),
-            onBack = { finish() },
+            onBack = { BackPolicy.up(this) },
             onShare = { ViewerUtils.share(this, uri, fileName) },
             onInfo = { ViewerUtils.showFileInfo(this, uri, playbackDetails()) },
             onOpenWith = { ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName)) },
             onSaveToDownloads = { ViewerUtils.saveToDownloads(this, uri, fileName) },
-            menu = listOf(
-                MenuAction("settings", "Playback settings", R.drawable.ic_settings, subtitle = "Speed, audio, subtitles, aspect") { openSettings() },
-                MenuAction("sub_file", "Load subtitle file", R.drawable.ic_folder_open) { subtitlePicker.launch(arrayOf("*/*")) }
-            ),
-            actions = actions,
+            actions = queueActions() + ToolbarAction("Playback settings", R.drawable.ic_settings) { openSettings() },
             transparent = true
         )
         topBar = FrameLayout(this).apply {
@@ -306,10 +298,10 @@ class VideoViewerActivity : AppCompatActivity() {
         ViewerUi.padForSystemBars(topBar, top = true, bottom = false)
         frame.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        // Bottom, VLC-style: a soft black scrim with three rows - seek, transport, utilities.
+        // Bottom: position, one seek bar, duration. Nothing else.
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(36), dp(16), dp(4))
+            setPadding(dp(16), dp(28), dp(16), dp(4))
         }
         val times = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         positionLabel = timeLabel()
@@ -343,49 +335,29 @@ class VideoViewerActivity : AppCompatActivity() {
             })
         }
         times.addView(positionLabel, LinearLayout.LayoutParams(dp(52), -2))
-        times.addView(seekBar, LinearLayout.LayoutParams(0, dp(36), 1f))
-        times.addView(durationLabel, LinearLayout.LayoutParams(dp(56), dp(36)))
+        times.addView(seekBar, LinearLayout.LayoutParams(0, dp(44), 1f))
+        times.addView(durationLabel, LinearLayout.LayoutParams(dp(56), dp(44)))
         column.addView(times, LinearLayout.LayoutParams(-1, -2))
 
-        // Transport: previous, back 10 s, play / pause, forward 10 s, next.
-        centerRow = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        prevButton = ViewerUi.iconButton(this, R.drawable.ic_prev, "Previous video", 48, 26) { stepQueue(-1) }
-        rewButton = ViewerUi.iconButton(this, R.drawable.ic_rew10, "Back 10 seconds", 52, 30) { skipBy(-10_000) }
-        centerPlayButton = ViewerUi.filledRoundButton(this, R.drawable.ic_pause, "Play or pause", sizeDp = 64, iconDp = 28) { togglePlay() }
-        ffButton = ViewerUi.iconButton(this, R.drawable.ic_ff10, "Forward 10 seconds", 52, 30) { skipBy(10_000) }
-        nextButton = ViewerUi.iconButton(this, R.drawable.ic_next, "Next video", 48, 26) { stepQueue(1) }
-        playButton = centerPlayButton
-        barPrev = prevButton
-        barNext = nextButton
-        centerRow.addView(prevButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(6) })
-        centerRow.addView(rewButton, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginEnd = dp(10) })
-        centerRow.addView(centerPlayButton, LinearLayout.LayoutParams(dp(64), dp(64)))
-        centerRow.addView(ffButton, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginStart = dp(10) })
-        centerRow.addView(nextButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) })
-        column.addView(centerRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
-
-        // Utilities: lock, aspect ratio, speed, audio, subtitles, rotate - evenly spaced, small, quiet.
-        optionsRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        fun util(view: View) {
-            optionsRow.addView(FrameLayout(this).apply { addView(view, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)) }, LinearLayout.LayoutParams(0, dp(44), 1f))
-        }
-        util(ViewerUi.iconButton(this, R.drawable.ic_lock, "Lock controls", 44, 22, ViewerUtils.SECONDARY) { setLocked(true) })
-        aspectButton = ViewerUi.iconButton(this, R.drawable.ic_aspect, "Aspect ratio. Tap to change.", 44, 22, ViewerUtils.SECONDARY) { cycleAspect() }
-        util(aspectButton)
-        speedChip = ViewerUi.chip(this, "1×") { openSheetAt(speedPage()) }
-        util(speedChip)
-        util(ViewerUi.iconButton(this, R.drawable.ic_audio, "Audio track", 44, 22, ViewerUtils.SECONDARY) { openSheetAt(audioPage()) })
-        util(ViewerUi.iconButton(this, R.drawable.ic_subtitles, "Subtitles", 44, 22, ViewerUtils.SECONDARY) { openSubtitles() })
-        util(ViewerUi.iconButton(this, R.drawable.ic_rotate, "Rotate screen", 44, 22, ViewerUtils.SECONDARY) { cycleOrientation() })
-        column.addView(optionsRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
-
         bottomBar = FrameLayout(this).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xF0000000.toInt(), 0xA6000000.toInt(), 0x00000000))
+            background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xCC000000.toInt(), 0x66000000, 0x00000000))
             addView(column, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL))
         }
         ViewerUi.padForSystemBars(bottomBar, top = false, bottom = true)
         frame.addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
-        // keep the controls readable on very wide windows and drop the utility row on tiny ones
+
+        // Transport, in the middle of the picture where a thumb rests: back 10 s, play / pause, forward 10 s. Previous / next live in
+        // the top bar, and exist only when the video was opened together with others.
+        centerRow = LinearLayout(this).apply { gravity = Gravity.CENTER; clipChildren = false }
+        rewButton = transportButton(R.drawable.ic_rew10, "Back 10 seconds", 56, 30) { skipBy(-SKIP_MS) }
+        playButton = ViewerUi.filledRoundButton(this, R.drawable.ic_pause, "Play or pause", sizeDp = 72, iconDp = 32) { togglePlay() }
+        ffButton = transportButton(R.drawable.ic_ff10, "Forward 10 seconds", 56, 30) { skipBy(SKIP_MS) }
+        centerRow.addView(rewButton, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(12) })
+        centerRow.addView(playButton, LinearLayout.LayoutParams(dp(72), dp(72)))
+        centerRow.addView(ffButton, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginStart = dp(12) })
+        frame.addView(centerRow, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+
+        // Keep the seek row readable on very wide windows and drop the skip buttons on tiny ones.
         frame.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
             val w = r - l
             val h = b - t
@@ -394,7 +366,7 @@ class VideoViewerActivity : AppCompatActivity() {
             val want = if (w > maxCol + dp(32)) maxCol else ViewGroup.LayoutParams.MATCH_PARENT
             if (lp.width != want) { lp.width = want; column.layoutParams = lp }
             val nowCompact = h < dp(260) || w < dp(300)
-            if (nowCompact != compact) { compact = nowCompact; applyChromeVisibility() }
+            if (nowCompact != compact) { compact = nowCompact; applyChromeVisibility(animate = false) }
         }
 
         // Volume (right) and brightness (left): slim vertical level bars that appear while dragging.
@@ -420,7 +392,7 @@ class VideoViewerActivity : AppCompatActivity() {
         }
         previewCard.addView(previewImage, LinearLayout.LayoutParams(dp(160), dp(90)))
         previewCard.addView(previewTime, LinearLayout.LayoutParams(-2, -2))
-        frame.addView(previewCard, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(200) })
+        frame.addView(previewCard, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(112) })
 
         // Feedback toasts: the volume / brightness / scrub readout, and the skip readout beside the tapped edge.
         feedback = TextView(this).apply {
@@ -454,7 +426,7 @@ class VideoViewerActivity : AppCompatActivity() {
             resumeHint.visibility = View.GONE
             engine.seekTo(0)
         }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) })
-        frame.addView(resumeHint, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(200) })
+        frame.addView(resumeHint, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(112) })
 
         // Unlock affordance, shown briefly while the controls are locked.
         lockHint = ViewerUi.iconButton(this, R.drawable.ic_unlock, "Unlock controls", 52, 24) { setLocked(false) }.apply {
@@ -487,11 +459,28 @@ class VideoViewerActivity : AppCompatActivity() {
             errorPanel.visibility = View.GONE
             reopenCurrent()
         }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
-        errorPanel.addView(ViewerUi.pillButton(this, "Close", primary = false) { finish() }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
+        errorPanel.addView(ViewerUi.pillButton(this, "Close", primary = false) { BackPolicy.close(this) }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
         frame.addView(errorPanel, FrameLayout.LayoutParams(-1, -1))
 
-        syncQueueButtons()
+        // Edge-anchored overlays follow the safe area (bars and camera cut-out). The insets are passed on unchanged so the top and
+        // bottom bars, which pad themselves, still receive them.
+        ViewCompat.setOnApplyWindowInsetsListener(frame) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            applySafeInsets(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        ViewCompat.requestApplyInsets(frame)
+
         renderProgress()
+    }
+
+    /** Previous / next video: in the top bar, and only when a real collection was opened. At either end they say so instead of doing nothing silently. */
+    private fun queueActions(): List<ToolbarAction> {
+        if (queue.size < 2) return emptyList()
+        return listOf(
+            ToolbarAction("Previous video", R.drawable.ic_prev) { if (queueIndex > 0) stepQueue(-1) else showFeedback("This is the first video") },
+            ToolbarAction("Next video", R.drawable.ic_next) { if (queueIndex < queue.size - 1) stepQueue(1) else showFeedback("This is the last video") }
+        )
     }
 
     private fun timeLabel() = TextView(this).apply {
@@ -507,30 +496,99 @@ class VideoViewerActivity : AppCompatActivity() {
         return if (queue.size > 1) "${queueIndex + 1} of ${queue.size} · $base" else base
     }
 
-    private fun syncQueueButtons() {
-        val multi = queue.size > 1
-        val v = if (multi) View.VISIBLE else View.GONE
-        prevButton.visibility = v; nextButton.visibility = v
-        val atStart = queueIndex <= 0
-        val atEnd = queueIndex >= queue.size - 1
-        prevButton.isEnabled = !atStart; prevButton.alpha = if (atStart) 0.35f else 1f
-        nextButton.isEnabled = !atEnd; nextButton.alpha = if (atEnd) 0.35f else 1f
+    /** A round, quiet transport button: a soft dark disc keeps its glyph legible on any picture. */
+    private fun transportButton(icon: Int, description: String, sizeDp: Int, iconDp: Int, onClick: () -> Unit): ImageButton =
+        ViewerUi.iconButton(this, icon, description, sizeDp, iconDp, Color.WHITE, onClick).apply {
+            val disc = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x66000000) }
+            background = android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(0x40FFFFFF), disc,
+                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }
+            )
+        }
+
+    /**
+     * Shows or hides the controls as one group. They float over the picture (nothing is re-laid out, so the video never
+     * jumps), fade in and out, and the transport row steps aside while the engine is opening or buffering so the spinner
+     * is never covered by buttons that cannot act yet.
+     */
+    private fun applyChromeVisibility(animate: Boolean = true) {
+        val show = controlsVisible && !locked && !inPip()
+        val fade = animate && !inPip()
+        setShown(topBar, show, fade)
+        setShown(bottomBar, show, fade)
+        setShown(centerRow, show && !loading, fade)
+        val side = if (compact) View.GONE else View.VISIBLE
+        rewButton.visibility = side
+        ffButton.visibility = side
     }
 
-    private fun applyChromeVisibility() {
-        val show = controlsVisible && !locked && !inPip()
-        val vis = if (show) View.VISIBLE else View.GONE
-        topBar.visibility = vis
-        bottomBar.visibility = vis
-        optionsRow.visibility = if (compact) View.GONE else View.VISIBLE
-    }
+    private fun setShown(view: View, show: Boolean, animate: Boolean) = ViewerUi.fade(view, show, animate, CHROME_FADE_MS)
 
     private fun setControlsVisible(visible: Boolean) {
         controlsVisible = visible
         handler.removeCallbacks(autoHide)
         applyChromeVisibility()
-        if (visible && !inPip()) ViewerUtils.exitImmersive(window, frame) else ViewerUtils.enterImmersive(window, frame)
+        // The player controls and the system bars are separate: showing the controls never restores the status / navigation bars.
         if (visible) scheduleAutoHide()
+    }
+
+    /**
+     * Hides the system bars and lets a swipe from the screen edge reveal them transiently (they hide again on their own). Called
+     * on opening, on every resume, when the window regains focus (a transient bar or a dialog may have changed it) and on leaving
+     * picture-in-picture, so the window is never left showing bars it should not.
+     */
+    private fun enterPlayerImmersive() {
+        if (inPip()) return
+        ViewerUtils.enterImmersive(window, frame)
+    }
+
+    /**
+     * Lets the *video* use the display area behind a camera cut-out or punch-hole. Only the picture does: the controls are placed
+     * inside the safe area by [applySafeInsets]. Without a cut-out nothing changes. (This does not hide or remove the cut-out.)
+     */
+    private fun allowVideoBehindCutout() {
+        val attrs = window.attributes
+        attrs.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        else android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        window.attributes = attrs
+    }
+
+    /** Insets (px) of the area controls must stay inside: status / navigation bars and any camera cut-out. */
+    private var safeLeft = 0
+    private var safeTop = 0
+    private var safeRight = 0
+    private var safeBottom = 0
+
+    /**
+     * Moves every floating overlay that is anchored to an edge inside the safe area. The top and bottom bars pad themselves
+     * (ViewerUi.padForSystemBars); this handles the rest: the brightness / volume meters, the skip read-out, the unlock button,
+     * the scrub preview, the resume note, the toast and the error panel. Margins are base + inset, so a device without a
+     * cut-out is laid out exactly as before.
+     */
+    private fun applySafeInsets(l: Int, t: Int, r: Int, b: Int) {
+        safeLeft = l; safeTop = t; safeRight = r; safeBottom = b
+        fun lp(v: View) = v.layoutParams as FrameLayout.LayoutParams
+        lp(volumeBar).marginEnd = dp(20) + r
+        lp(brightnessBar).marginStart = dp(20) + l
+        lp(lockHint).marginEnd = dp(24) + r
+        lp(feedback).topMargin = dp(120) + t
+        lp(previewCard).bottomMargin = dp(112) + b
+        lp(resumeHint).bottomMargin = dp(112) + b
+        val tl = lp(tapFeedback)
+        if (tl.gravity and Gravity.START == Gravity.START) tl.marginStart = dp(56) + l else tl.marginEnd = dp(56) + r
+        errorPanel.setPadding(dp(32) + l, dp(32) + t, dp(32) + r, dp(32) + b)
+        for (v in listOf(volumeBar, brightnessBar, lockHint, feedback, previewCard, resumeHint, tapFeedback, errorPanel)) v.requestLayout()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) enterPlayerImmersive()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enterPlayerImmersive()
     }
 
     private fun toggleControls() {
@@ -571,15 +629,6 @@ class VideoViewerActivity : AppCompatActivity() {
         handler.postDelayed(hideLevels, 900)
     }
 
-    /** One tap cycles fit -> crop -> stretch -> 16:9 -> 4:3 -> original and says which one it is. */
-    private fun cycleAspect() {
-        val modes = VideoLogic.AspectMode.values()
-        aspect = modes[(aspect.ordinal + 1) % modes.size]
-        engine.setAspect(aspect)
-        ViewerStateStore.saveVideoResizeMode(this, uri, aspect.ordinal)
-        showFeedback(aspect.label)
-    }
-
     private fun showFeedback(text: String) {
         feedback.text = text
         feedback.visibility = View.VISIBLE
@@ -590,10 +639,22 @@ class VideoViewerActivity : AppCompatActivity() {
     // ---- Gestures ---------------------------------------------------------------------------------------
 
     private inner class GestureLayer(context: Context) : View(context) {
+        init {
+            // Touch is handled below; this exposes the same "show or hide the controls" action to assistive services.
+            isClickable = true
+            contentDescription = "Video. Double-tap to show or hide the controls."
+        }
+
+        override fun performClick(): Boolean {
+            toggleControls()
+            return super.performClick()
+        }
+
         private var mode = 0 // 0 none, 1 horizontal scrub, 2 volume, 3 brightness
         private var scrubDeltaMs = 0L
         private var scrubBase = 0L
         private var level = 0f
+        private val dragSlopPx = 16f * resources.displayMetrics.density
 
         private fun sideOf(x: Float): Int = when {
             x < width / 3f -> -1
@@ -620,8 +681,12 @@ class VideoViewerActivity : AppCompatActivity() {
             override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
                 if (locked || e1 == null || width == 0 || height == 0) return false
                 if (mode == 0) {
+                    // Decide once, from the total travel since the finger landed: a clear sideways drag scrubs, a clear vertical
+                    // drag is brightness (left half) or volume (right half). Until then nothing happens, so the two never mix.
+                    val axis = VideoLogic.decideAxis(e2.x - e1.x, e2.y - e1.y, dragSlopPx)
+                    if (axis == VideoLogic.DragAxis.UNDECIDED) return true
                     mode = when {
-                        abs(distanceX) > abs(distanceY) -> 1
+                        axis == VideoLogic.DragAxis.HORIZONTAL -> 1
                         e1.x < width / 2f -> 3
                         else -> 2
                     }
@@ -635,7 +700,7 @@ class VideoViewerActivity : AppCompatActivity() {
                 when (mode) {
                     1 -> {
                         if (!seekable) { showFeedback("Can't seek in this video"); return true }
-                        scrubDeltaMs = ((e2.x - e1.x) / width * 90_000f).toLong()
+                        scrubDeltaMs = ((e2.x - e1.x) / width * VideoLogic.scrubSpanMs(durationMs).toFloat()).toLong()
                         val target = VideoLogic.clampPosition(scrubBase + scrubDeltaMs, durationMs)
                         showFeedback((if (scrubDeltaMs >= 0) "+" else "−") + VideoLogic.formatTime(abs(scrubDeltaMs)) + "  →  " + VideoLogic.formatTime(target))
                         showSeekPreview(target)
@@ -716,8 +781,8 @@ class VideoViewerActivity : AppCompatActivity() {
         tapFeedback.text = (if (total >= 0) "+" else "−") + (abs(total) / 1000) + " s"
         (tapFeedback.layoutParams as FrameLayout.LayoutParams).apply {
             gravity = Gravity.CENTER_VERTICAL or (if (side < 0) Gravity.START else Gravity.END)
-            marginStart = if (side < 0) dp(56) else 0
-            marginEnd = if (side > 0) dp(56) else 0
+            marginStart = if (side < 0) dp(56) + safeLeft else 0
+            marginEnd = if (side > 0) dp(56) + safeRight else 0
         }
         tapFeedback.requestLayout()
         tapFeedback.visibility = View.VISIBLE
@@ -783,7 +848,8 @@ class VideoViewerActivity : AppCompatActivity() {
                     val w = (h * ratio).toInt().coerceIn(90, 432)
                     val bmp: Bitmap? = retriever?.getScaledFrameAtTime(want * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, w, h)
                     handler.post {
-                        if (previewCard.visibility == View.VISIBLE && bmp != null) {
+                        // A newer position (or the end of the drag) has superseded this frame: do not show a stale picture.
+                        if (thumbWanted == want && previewCard.visibility == View.VISIBLE && bmp != null) {
                             previewImage.setImageBitmap(bmp)
                             previewImage.visibility = View.VISIBLE
                             val lp = previewImage.layoutParams
@@ -812,11 +878,10 @@ class VideoViewerActivity : AppCompatActivity() {
             loadingLabel.text = if (newState == VlcEngine.State.OPENING) "Opening…" else "Buffering…"
             loadingAction.visibility = View.GONE
         }
-        centerPlayButton.alpha = if (loading) 0f else 1f
+        if (this.loading != loading) { this.loading = loading; applyChromeVisibility() }
         val playing = newState == VlcEngine.State.PLAYING
-        val icon = if (playing) R.drawable.ic_pause else R.drawable.ic_play
-        playButton.setImageResource(icon)
-        centerPlayButton.setImageResource(icon)
+        playButton.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+        playButton.contentDescription = if (playing) "Pause" else "Play"
         frame.keepScreenOn = playing || loading
         when (newState) {
             VlcEngine.State.PLAYING -> {
@@ -853,7 +918,6 @@ class VideoViewerActivity : AppCompatActivity() {
         engine.setRate(ViewerStateStore.videoSpeed(this, uri))
         engine.setAspect(aspect)
         if (subtitleDelayMs != 0L) engine.setSubtitleDelayMs(subtitleDelayMs)
-        speedChip.text = VideoLogic.formatSpeed(ViewerStateStore.videoSpeed(this, uri))
     }
 
     private fun renderProgress() {
@@ -902,7 +966,6 @@ class VideoViewerActivity : AppCompatActivity() {
         thumbDisabled = false
         subtitleDelayMs = ViewerStateStore.videoSubtitleDelay(this, uri)
         aspect = VideoLogic.AspectMode.of(ViewerStateStore.videoResizeMode(this, uri))
-        speedChip.text = VideoLogic.formatSpeed(ViewerStateStore.videoSpeed(this, uri))
         errorPanel.visibility = View.GONE
         renderProgress()
         val raw = if (resume) ViewerStateStore.mediaPosition(this, uri) else 0L
@@ -934,7 +997,6 @@ class VideoViewerActivity : AppCompatActivity() {
         toolbar.title = fileName
         toolbar.subtitle = subtitleLine()
         sheet.dismiss()
-        syncQueueButtons()
         startCurrent(resume = true)
     }
 
@@ -951,15 +1013,18 @@ class VideoViewerActivity : AppCompatActivity() {
 
     private fun openSubtitles() = openSheetAt(subtitlePage())
 
+    /** The one place for every playback option, so the picture stays free of toolbars. */
     private fun rootPage() = SheetPanel.Page("Playback settings") {
-        listOf(
-            SheetPanel.Item.Action(R.drawable.ic_speed, "Playback speed", VideoLogic.formatSpeed(engine.rate())) { sheet.push(speedPage()) },
-            SheetPanel.Item.Action(R.drawable.ic_subtitles, "Subtitles", subtitleSummary()) { sheet.push(subtitlePage()) },
-            SheetPanel.Item.Action(R.drawable.ic_audio, "Audio track", audioSummary()) { sheet.push(audioPage()) },
-            SheetPanel.Item.Action(R.drawable.ic_aspect, "Aspect ratio", aspect.label.substringBefore(" (")) { sheet.push(aspectPage()) },
-            SheetPanel.Item.Action(R.drawable.ic_rotate, "Screen orientation", orientationLabel(orientationState)) { sheet.push(orientationPage()) },
-            SheetPanel.Item.Action(R.drawable.ic_info, "Video details", null) { sheet.dismiss(); ViewerUtils.showFileInfo(this, uri, playbackDetails()) }
-        )
+        buildList {
+            add(SheetPanel.Item.Action(R.drawable.ic_speed, "Playback speed", VideoLogic.formatSpeed(engine.rate())) { sheet.push(speedPage()) })
+            add(SheetPanel.Item.Action(R.drawable.ic_subtitles, "Subtitles", subtitleSummary()) { sheet.push(subtitlePage()) })
+            // An audio track row only helps when there is more than one to choose from.
+            if (engine.audioTracks().count { it.id != -1 } > 1) add(SheetPanel.Item.Action(R.drawable.ic_audio, "Audio track", audioSummary()) { sheet.push(audioPage()) })
+            add(SheetPanel.Item.Action(R.drawable.ic_aspect, "Aspect ratio", aspect.label.substringBefore(" (")) { sheet.push(aspectPage()) })
+            add(SheetPanel.Item.Action(R.drawable.ic_rotate, "Screen orientation", orientationLabel(orientationState)) { sheet.push(orientationPage()) })
+            if (pipAvailable()) add(SheetPanel.Item.Action(R.drawable.ic_pip, "Picture in picture", "Keep watching in a small window") { enterPip() })
+            add(SheetPanel.Item.Action(R.drawable.ic_lock, "Lock controls", "Ignore touches until unlocked") { setLocked(true) })
+        }
     }
 
     private fun speedPage() = SheetPanel.Page("Playback speed") {
@@ -968,7 +1033,6 @@ class VideoViewerActivity : AppCompatActivity() {
             SheetPanel.Item.Choice(VideoLogic.formatSpeed(s) + if (s == 1f) "  (normal)" else "", abs(s - current) < 0.01f) {
                 engine.setRate(s)
                 ViewerStateStore.saveVideoSpeed(this, uri, s)
-                speedChip.text = VideoLogic.formatSpeed(s)
                 sheet.pop()
             }
         }
@@ -984,6 +1048,7 @@ class VideoViewerActivity : AppCompatActivity() {
     }
 
     private fun aspectPage() = SheetPanel.Page("Aspect ratio") {
+        // Fit keeps the true proportions; Fill crops the edges to cover the screen. Stretching distorts, so it is not offered.
         VideoLogic.AspectMode.values().map { m ->
             SheetPanel.Item.Choice(m.label, m == aspect) {
                 aspect = m
@@ -1156,8 +1221,6 @@ class VideoViewerActivity : AppCompatActivity() {
         showFeedback(orientationLabel(mode))
     }
 
-    private fun cycleOrientation() = setOrientation((orientationState + 1) % 3)
-
     // ---- Keyboard / media keys -------------------------------------------------------------------------------
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -1191,19 +1254,38 @@ class VideoViewerActivity : AppCompatActivity() {
             setControlsVisible(false)
             enterPictureInPictureMode(buildPipParams())
         } catch (e: Exception) {
-            Toast.makeText(this, "Couldn't enter picture-in-picture: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Couldn't enter picture-in-picture", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun buildPipParams(): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
         VideoLogic.pipRatio(videoW, videoH, sarNum, sarDen)?.let { (n, d) -> builder.setAspectRatio(Rational(n, d)) }
+        // Tells the system where the picture sits on screen, so the window shrinks into the corner from the picture itself.
+        pipSourceRect()?.let { builder.setSourceRectHint(it) }
         builder.setActions(pipActions())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(engine.isPlaying() && !locked)
             builder.setSeamlessResizeEnabled(false)
         }
         return builder.build()
+    }
+
+    /** The part of the screen the picture occupies: the video view, narrowed to the picture itself while it is letterboxed. */
+    private fun pipSourceRect(): android.graphics.Rect? {
+        if (!::videoLayout.isInitialized) return null
+        val box = android.graphics.Rect()
+        if (!videoLayout.getGlobalVisibleRect(box) || box.isEmpty) return null
+        val ratio = VideoLogic.pipRatio(videoW, videoH, sarNum, sarDen)
+        if (ratio == null || aspect != VideoLogic.AspectMode.FIT) return box
+        val target = ratio.first.toFloat() / ratio.second
+        val boxRatio = box.width().toFloat() / box.height()
+        val w = if (target > boxRatio) box.width() else (box.height() * target).toInt()
+        val h = if (target > boxRatio) (box.width() / target).toInt() else box.height()
+        if (w <= 0 || h <= 0) return box
+        val left = box.centerX() - w / 2
+        val top = box.centerY() - h / 2
+        return android.graphics.Rect(left, top, left + w, top + h)
     }
 
     private fun updatePipParams() {
@@ -1236,9 +1318,7 @@ class VideoViewerActivity : AppCompatActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
             sheet.dismiss()
-            topBar.visibility = View.GONE
-            centerRow.visibility = View.GONE
-            bottomBar.visibility = View.GONE
+            for (chrome in listOf(topBar, bottomBar, centerRow)) setShown(chrome, false, false)
             feedback.visibility = View.GONE
             tapFeedback.visibility = View.GONE
             previewCard.visibility = View.GONE
@@ -1250,6 +1330,8 @@ class VideoViewerActivity : AppCompatActivity() {
             }
         } else {
             unregisterPipReceiver()
+            // Back from the small window: full screen again, and the controls in a predictable state (shown, then they fade).
+            enterPlayerImmersive()
             setControlsVisible(true)
         }
     }

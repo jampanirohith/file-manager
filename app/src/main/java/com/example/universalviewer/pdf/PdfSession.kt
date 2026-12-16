@@ -17,56 +17,168 @@ import java.io.RandomAccessFile
 import java.nio.channels.FileChannel
 
 /**
- * One open PDF: the platform [PdfRenderer] for pixels plus the structure reader for text and links. The URI is opened
- * through a seekable descriptor (twice: once per consumer); only providers that offer a pipe get a bounded cache copy.
- * Everything is released by [close], which waits for an in-flight render.
+ * One open PDF: the platform [PdfRenderer] for pixels plus the structure reader for text and links.
+ *
+ * Opening is *progressive*, so the first page is on screen as soon as the file is readable instead of after the whole document
+ * has been scanned:
+ *  - [open] returns after the renderer is created and page 1 is measured. It no longer opens every page to learn its size, and no
+ *    longer waits for the structure reader (which walks the entire page tree);
+ *  - the other pages' real sizes are learned lazily ([measure]): the render thread measures a page right before drawing it, and
+ *    fills in the rest, nearest first, whenever it is idle. Until then a page is laid out at the first page's size ([pageSize]);
+ *  - the text layer (search, selection, links) is built on its own thread and announced through [onTextLayer]; reading never
+ *    waits for it.
+ *
+ * The URI is opened through a seekable descriptor (twice: once per consumer); only providers that offer a pipe get a bounded
+ * cache copy. Everything is released by [close], which waits for an in-flight render and tells a still-running structure parse
+ * to discard its result.
  */
 class PdfSession private constructor(
     private val renderer: PdfRenderer,
     private val renderFd: ParcelFileDescriptor?,
-    private val content: PdfContent?,
-    private val contentCloser: () -> Unit,
     private val cacheFile: File?,
-    private val sizes: List<Pair<Float, Float>>
+    override val pageCount: Int,
+    firstWidth: Float,
+    firstHeight: Float,
+    private val structureOpener: () -> Pair<PdfContent?, () -> Unit>
 ) : PdfPageProvider {
 
     enum class Kind { REVOKED, PASSWORD, CORRUPT, EMPTY, UNREADABLE, TOO_LARGE }
 
     class Failure(val kind: Kind, val detail: String?)
 
+    /** State of the search / selection / link layer. */
+    enum class TextLayer {
+        /** The structure reader is still working; reading is unaffected. */
+        LOADING,
+        READY,
+        /** The structure could not be read (encrypted, damaged or unsupported); the pages themselves still display. */
+        UNAVAILABLE
+    }
+
     private val renderLock = Any()
+    private val stateLock = Any()
     @Volatile private var closed = false
 
-    override val pageCount: Int get() = sizes.size
+    // ---- page sizes, learned progressively ------------------------------------------------------------------------
+
+    /** Real page sizes as they are learned; see [PdfSizeTable]. Page 1 is measured at open and seeds the estimate for every other page. */
+    private val table = PdfSizeTable(pageCount, firstWidth, firstHeight).also { it.record(0, firstWidth, firstHeight) }
+
+    override fun pageWidth(page: Int): Float = table.width(page)
+    override fun pageHeight(page: Int): Float = table.height(page)
+    override fun pageSize(page: Int): Pair<Float, Float> = table.size(page)
+    override fun sizesInto(widths: FloatArray, heights: FloatArray) = table.readInto(widths, heights)
+    override fun isSizeKnown(page: Int): Boolean = table.isKnown(page)
+
+    /** How many pages have their real size. */
+    val measuredCount: Int get() = table.measuredCount
+
+    override fun nextUnmeasured(around: Int): Int = table.nearestUnknown(around)
+
+    /**
+     * Learns the real size of [page] (opening it, which leaves it open for the render that usually follows). Returns true when
+     * the size differs from what the layout assumed, i.e. the layout needs refreshing. A page that cannot be opened keeps the
+     * estimate and is not retried. Blocking; called from the render thread.
+     */
+    override fun measure(page: Int): Boolean {
+        if (page !in 0 until pageCount || isSizeKnown(page)) return false
+        synchronized(renderLock) {
+            if (closed || isSizeKnown(page)) return false
+            val before = pageWidth(page) to pageHeight(page)
+            return try {
+                val p = pageFor(page)
+                val w = p.width.coerceAtLeast(1).toFloat()
+                val h = p.height.coerceAtLeast(1).toFloat()
+                table.record(page, w, h)
+                w != before.first || h != before.second
+            } catch (_: Exception) {
+                closeOpenPage()
+                table.record(page, before.first, before.second)
+                false
+            }
+        }
+    }
+
+    // ---- text layer (built in the background) -------------------------------------------------------------------
+
+    @Volatile private var content: PdfContent? = null
+    private var contentCloser: () -> Unit = {}
+    @Volatile var textLayer: TextLayer = TextLayer.LOADING
+        private set
+    @Volatile private var textListener: ((TextLayer) -> Unit)? = null
 
     /** True when the structure reader understood the file, so search, selection and links are available. */
-    val hasTextLayer: Boolean get() = content != null
+    val hasTextLayer: Boolean get() = textLayer == TextLayer.READY
 
-    override fun pageSize(page: Int): Pair<Float, Float> = sizes[page.coerceIn(0, sizes.size - 1)]
+    /** [listener] runs once the text layer is ready or has failed (immediately when it already is). It runs on a background thread. */
+    fun onTextLayer(listener: (TextLayer) -> Unit) {
+        textListener = listener
+        val now = textLayer
+        if (now != TextLayer.LOADING) listener(now)
+    }
+
+    private fun startStructure() {
+        Thread({
+            val (parsed, closer) = try { structureOpener() } catch (_: Throwable) { null to {} }
+            var keep = false
+            synchronized(stateLock) {
+                if (!closed && parsed != null && parsed.pageCount == pageCount) {
+                    content = parsed; contentCloser = closer; textLayer = TextLayer.READY; keep = true
+                } else if (!closed) {
+                    textLayer = TextLayer.UNAVAILABLE
+                }
+            }
+            if (!keep) runCatching { closer() }
+            if (!closed) textListener?.invoke(textLayer)
+        }, "uv-pdf-structure").apply { isDaemon = true; start() }
+    }
+
+    // PdfRenderer allows one open page at a time. Opening a page parses it, which is the slow part of a tile, so the page stays open
+    // while consecutive tiles of it are rendered and is closed only when another page is asked for (or the session closes).
+    private var openPage: PdfRenderer.Page? = null
+    private var openPageIndex = -1
+
+    private fun pageFor(index: Int): PdfRenderer.Page {
+        openPage?.let { if (openPageIndex == index) return it }
+        closeOpenPage()
+        val page = renderer.openPage(index)
+        openPage = page
+        openPageIndex = index
+        return page
+    }
+
+    private fun closeOpenPage() {
+        openPage?.let { runCatching { it.close() } }
+        openPage = null
+        openPageIndex = -1
+    }
 
     override fun renderRegion(page: Int, scale: Float, left: Int, top: Int, width: Int, height: Int): Bitmap? {
         if (width <= 0 || height <= 0) return null
         synchronized(renderLock) {
             if (closed) return null
-            val p = renderer.openPage(page.coerceIn(0, sizes.size - 1))
+            val p = pageFor(page.coerceIn(0, pageCount - 1))
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(Color.WHITE)
+            val m = Matrix()
+            m.setScale(scale, scale)
+            m.postTranslate(-left.toFloat(), -top.toFloat())
             try {
-                val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                bmp.eraseColor(Color.WHITE)
-                val m = Matrix()
-                m.setScale(scale, scale)
-                m.postTranslate(-left.toFloat(), -top.toFloat())
                 p.render(bmp, null, m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                return bmp
-            } finally {
-                p.close()
+            } catch (e: Exception) {
+                // Start the next request from a freshly opened page rather than a possibly broken one.
+                closeOpenPage()
+                throw e
             }
+            return bmp
         }
     }
 
     /** Ratio that maps content-space coordinates (structure reader) onto the renderer's page size. */
     private fun ratio(page: Int): Pair<Float, Float> {
         val c = content?.pageSize(page) ?: return 1f to 1f
-        val r = sizes[page]
+        measure(page)   // the renderer's real size of this page, not the layout estimate
+        val r = pageWidth(page) to pageHeight(page)
         val sx = if (c.first > 0f) r.first / c.first else 1f
         val sy = if (c.second > 0f) r.second / c.second else 1f
         return (if (kotlin.math.abs(sx - 1f) < 0.005f) 1f else sx) to (if (kotlin.math.abs(sy - 1f) < 0.005f) 1f else sy)
@@ -94,10 +206,12 @@ class PdfSession private constructor(
     fun close() {
         closed = true
         synchronized(renderLock) {
+            closeOpenPage()
             runCatching { renderer.close() }
             runCatching { renderFd?.close() }
         }
-        runCatching { contentCloser() }
+        val closer = synchronized(stateLock) { contentCloser.also { contentCloser = {}; content = null } }
+        runCatching { closer() }
         runCatching { cacheFile?.delete() }
     }
 
@@ -110,7 +224,6 @@ class PdfSession private constructor(
             var cache: File? = null
             var pfd: ParcelFileDescriptor? = null
             var renderer: PdfRenderer? = null
-            var structureTask: java.util.concurrent.FutureTask<Pair<PdfContent?, () -> Unit>>? = null
             var ok = false
             try {
                 pfd = try {
@@ -127,10 +240,12 @@ class PdfSession private constructor(
                     // The provider only offers a stream. PdfRenderer needs a real file, so make a bounded copy.
                     val copy = try {
                         resolver.openInputStream(uri)?.use { input ->
-                            TempFileManager.copyInputStreamToCache(context, input, displayName, MAX_CACHE_COPY + 1)
+                            TempFileManager.copyInputStreamToCache(context, input, displayName, MAX_CACHE_COPY + 1, cancelled)
                         }
                     } catch (e: SecurityException) {
                         return null to Failure(Kind.REVOKED, "Access to this file was not granted or has been withdrawn.")
+                    } catch (e: java.util.concurrent.CancellationException) {
+                        return null to Failure(Kind.UNREADABLE, "Cancelled")
                     } catch (e: IOException) {
                         return null to Failure(Kind.UNREADABLE, e.message)
                     } ?: return null to Failure(Kind.UNREADABLE, "The file could not be opened.")
@@ -155,55 +270,22 @@ class PdfSession private constructor(
                 val n = renderer.pageCount
                 if (n <= 0) return null to Failure(Kind.EMPTY, null)
 
-                // Parse text/link structure in parallel with the platform renderer's page-size scan. Both consumers
-                // have independent descriptors, so large documents avoid doing these two expensive passes serially.
-                val task = java.util.concurrent.FutureTask<Pair<PdfContent?, () -> Unit>> {
-                    var parsed: PdfContent? = null
-                    var closeParsed: () -> Unit = {}
-                    try {
-                        val channel: FileChannel
-                        if (cache != null) {
-                            val raf = RandomAccessFile(cache, "r")
-                            channel = raf.channel
-                            closeParsed = { raf.close() }
-                        } else {
-                            val second = resolver.openFileDescriptor(uri, "r")
-                            if (second != null) {
-                                val stream = FileInputStream(second.fileDescriptor)
-                                channel = stream.channel
-                                closeParsed = { runCatching { stream.close() }; runCatching { second.close() } }
-                            } else throw IOException("no second descriptor")
-                        }
-                        parsed = PdfContent.open(ChannelPdfSource(channel))
-                        if (Thread.currentThread().isInterrupted) {
-                            runCatching { closeParsed() }
-                            return@FutureTask Pair<PdfContent?, () -> Unit>(null, {})
-                        }
-                        if (parsed == null) { runCatching { closeParsed() }; closeParsed = {} }
-                        parsed to closeParsed
-                    } catch (_: Exception) {
-                        runCatching { closeParsed() }
-                        Pair<PdfContent?, () -> Unit>(null, {})
+                // Only the first page is opened here: its size seeds the layout estimate for every other page. The rest of the
+                // document is learned lazily, so a 3000-page file shows page 1 as fast as a 3-page one.
+                val first = try {
+                    renderer.openPage(0).let { p ->
+                        try { p.width.coerceAtLeast(1).toFloat() to p.height.coerceAtLeast(1).toFloat() } finally { p.close() }
                     }
+                } catch (e: Exception) {
+                    return null to Failure(Kind.CORRUPT, e.message ?: e.javaClass.simpleName)
                 }
-                structureTask = task
-                Thread(task, "uv-pdf-structure").apply { isDaemon = true; start() }
+                if (cancelled()) return null to Failure(Kind.UNREADABLE, "Cancelled")
 
-                val sizes = ArrayList<Pair<Float, Float>>(n)
-                for (i in 0 until n) {
-                    if (cancelled()) return null to Failure(Kind.UNREADABLE, "Cancelled")
-                    val p = renderer.openPage(i)
-                    try { sizes.add(p.width.coerceAtLeast(1).toFloat() to p.height.coerceAtLeast(1).toFloat()) } finally { p.close() }
-                }
-
-                val parsedPair = try { task.get() } catch (_: Exception) { Pair<PdfContent?, () -> Unit>(null, {}) }
-                var content = parsedPair.first
-                var closer = parsedPair.second
-                if (content != null && content.pageCount != n) { content = null; runCatching { closer() }; closer = {} }
-                if (content == null) { runCatching { closer() }; closer = {} }
-
-                val session = PdfSession(renderer, pfd, content, closer, cache, sizes)
+                val cacheCopy = cache
+                val structure = { openStructure(resolver, uri, cacheCopy) }
+                val session = PdfSession(renderer, pfd, cache, n, first.first, first.second, structure)
                 ok = true
+                session.startStructure()
                 return session to null
             } catch (e: OutOfMemoryError) {
                 return null to Failure(Kind.UNREADABLE, "Not enough memory to open this PDF.")
@@ -211,11 +293,37 @@ class PdfSession private constructor(
                 return null to Failure(Kind.CORRUPT, e.message ?: e.javaClass.simpleName)
             } finally {
                 if (!ok) {
-                    structureTask?.cancel(true)
                     runCatching { renderer?.close() }
                     runCatching { pfd?.close() }
                     runCatching { cache?.delete() }
                 }
+            }
+        }
+
+        /**
+         * Runs on the structure thread with its own descriptor, so it never competes with the renderer's. Returns the parsed
+         * content and what closes it, or (null, no-op) when the file's structure cannot be read (encrypted, damaged, unsupported).
+         */
+        private fun openStructure(resolver: android.content.ContentResolver, uri: Uri, cache: File?): Pair<PdfContent?, () -> Unit> {
+            var closeParsed: () -> Unit = {}
+            try {
+                val channel: FileChannel
+                if (cache != null) {
+                    val raf = RandomAccessFile(cache, "r")
+                    channel = raf.channel
+                    closeParsed = { raf.close() }
+                } else {
+                    val second = resolver.openFileDescriptor(uri, "r") ?: throw IOException("no second descriptor")
+                    val stream = FileInputStream(second.fileDescriptor)
+                    channel = stream.channel
+                    closeParsed = { runCatching { stream.close() }; runCatching { second.close() } }
+                }
+                val parsed = PdfContent.open(ChannelPdfSource(channel))
+                if (parsed == null) { runCatching { closeParsed() }; return null to {} }
+                return parsed to closeParsed
+            } catch (_: Throwable) {
+                runCatching { closeParsed() }
+                return null to {}
             }
         }
 

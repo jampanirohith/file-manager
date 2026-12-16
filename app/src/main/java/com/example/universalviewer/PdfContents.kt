@@ -13,13 +13,9 @@ import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.text.InputType
-import android.view.View
 import android.view.ViewGroup
-import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ListView
-import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.FileInputStream
@@ -27,10 +23,9 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 
 /**
- * Shared PDF helpers for both PDF viewers: the contents (outline) panel, go-to-page and printing.
- *
- * The outline comes from [PdfOutlineReader], which reads the file structure directly. When it cannot
- * (encrypted or damaged files) the panel says so plainly; it never invents entries.
+ * Shared PDF helpers: reading a document's information (title, author, version) on request, the page prompt the comic viewer
+ * uses, and printing. The information comes from [PdfOutlineReader], which reads the file structure directly; when it cannot
+ * (encrypted or damaged files) it reports that plainly and nothing is invented.
  */
 object PdfContents {
 
@@ -74,85 +69,6 @@ object PdfContents {
         }
     }
 
-    /** Document information and outline in one dialog. Tapping an entry calls [onGoToPage] with a 0-based page. */
-    fun show(activity: Activity, result: PdfOutlineResult, onGoToPage: (Int) -> Unit) {
-        val density = activity.resources.displayMetrics.density
-        fun px(v: Int) = (v * density).toInt()
-
-        val infoLines: List<String>
-        val entries: List<PdfOutlineEntry>
-        val emptyMessage: String?
-        when (result) {
-            is PdfOutlineResult.Ready -> {
-                val info = result.info
-                infoLines = listOfNotNull(
-                    info.title?.takeIf { it.isNotBlank() }?.let { "Title: $it" },
-                    info.author?.takeIf { it.isNotBlank() }?.let { "Author: $it" },
-                    info.version?.let { "PDF version: $it" },
-                    if (info.pageCount > 0) "Pages: ${info.pageCount}" else null
-                )
-                entries = result.entries
-                emptyMessage = if (entries.isEmpty()) "This PDF has no table of contents." else null
-            }
-            is PdfOutlineResult.Unavailable -> {
-                infoLines = emptyList()
-                entries = emptyList()
-                emptyMessage = "Contents aren't available for this file: ${result.reason}."
-            }
-        }
-
-        val list = ListView(activity).apply {
-            divider = null
-            dividerHeight = 0
-        }
-        val header = TextView(activity).apply {
-            setTextColor(ViewerUtils.SECONDARY)
-            textSize = 13f
-            setLineSpacing(0f, 1.2f)
-            setTextIsSelectable(true)
-            text = (infoLines + listOfNotNull(emptyMessage)).joinToString("\n")
-            setPadding(px(24), px(4), px(24), px(12))
-            visibility = if (text.isBlank()) View.GONE else View.VISIBLE
-        }
-        lateinit var dialog: AlertDialog
-        list.addHeaderView(header, null, false)
-        list.adapter = object : BaseAdapter() {
-            override fun getCount() = entries.size
-            override fun getItem(position: Int) = entries[position]
-            override fun getItemId(position: Int) = position.toLong()
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                val entry = entries[position]
-                val row = (convertView as? TextView) ?: TextView(activity).apply {
-                    textSize = 15f
-                    setPadding(px(24), px(11), px(24), px(11))
-                }
-                val indent = px(minOf(entry.depth, 6) * 16)
-                row.setPadding(px(24) + indent, px(11), px(24), px(11))
-                val page = if (entry.pageIndex >= 0) "   ·  p. ${entry.pageIndex + 1}" else ""
-                row.text = entry.title.ifBlank { "(untitled)" } + page
-                row.setTextColor(if (entry.pageIndex >= 0) ViewerUtils.FOREGROUND else ViewerUtils.TERTIARY)
-                return row
-            }
-        }
-        list.setOnItemClickListener { _, _, position, _ ->
-            val index = position - list.headerViewsCount
-            val entry = entries.getOrNull(index) ?: return@setOnItemClickListener
-            if (entry.pageIndex >= 0) {
-                dialog.dismiss()
-                onGoToPage(entry.pageIndex)
-            } else {
-                Toast.makeText(activity, "This entry has no page the viewer can resolve", Toast.LENGTH_SHORT).show()
-            }
-        }
-        dialog = AlertDialog.Builder(activity)
-            .setTitle("Contents")
-            .setView(list)
-            .setNegativeButton("Close", null)
-            .create()
-        dialog.show()
-    }
-
-    /** Small "Go to page" prompt. [total] may be 0 when unknown. */
     fun askPage(activity: Activity, current: Int, total: Int, onGoToPage: (Int) -> Unit) {
         val input = EditText(activity).apply {
             hint = if (total > 0) "Page (1–$total)" else "Page number"

@@ -4,7 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import com.example.universalviewer.text.TextScale
 import com.example.universalviewer.pdf.PdfViewState
+import com.example.universalviewer.util.GrantPolicy
 import com.example.universalviewer.util.StatePolicy
 import java.security.MessageDigest
 
@@ -139,9 +141,6 @@ object ViewerStateStore {
 
     /** Page layout, shared by every PDF: 0 = relative page sizes (default), 1 = fit width, 2 = fit page. */
     // Versioned key intentionally resets the pre-dock reader's persisted Fit width choice once. Relative page
-    // sizes is the safe default for mixed-size PDFs; the user can still choose and persist another mode.
-    fun pdfFit(context: Context): Int = prefs(context).getInt("pdf_fit_v3", 0).coerceIn(0, 2)
-    fun savePdfFit(context: Context, mode: Int) { prefs(context).edit().putInt("pdf_fit_v3", mode.coerceIn(0, 2)).apply() }
 
     // ---- HTML local files ----
     private const val HTML_TREE_LIMIT = 24
@@ -151,24 +150,57 @@ object ViewerStateStore {
         prefs(context).getString("html_tree_${keyFor(uri)}", null)?.let { runCatching { Uri.parse(it) }.getOrNull() }
 
     /**
-     * Remembers [tree] for [doc] and keeps its read grant. Only the most recent [HTML_TREE_LIMIT] folders keep a persisted
-     * grant: older ones are released so the app never piles up access it no longer needs.
+     * Remembers [tree] for [doc] and keeps its read grant. Grants are released as soon as nothing needs them: the folder this
+     * document used before (unless another document still uses it), and - past the most recent [HTML_TREE_LIMIT] folders -
+     * the oldest ones, so the app never piles up access it no longer needs.
      */
     fun saveHtmlFolder(context: Context, doc: Uri, tree: Uri) {
         val p = prefs(context)
-        val order = (p.getString("html_tree_order", "") ?: "").split('\n').filter { it.isNotEmpty() && it != tree.toString() }.toMutableList()
+        val docKey = "html_tree_${keyFor(doc)}"
+        val previous = p.getString(docKey, null)
+        val order = readHtmlTreeOrder(p).filter { it != tree.toString() }.toMutableList()
         order.add(tree.toString())
-        val edit = p.edit().putString("html_tree_${keyFor(doc)}", tree.toString())
-        while (order.size > HTML_TREE_LIMIT) {
-            val old = order.removeAt(0)
-            runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(old), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            for ((k, v) in p.all) if (k.startsWith("html_tree_") && k != "html_tree_order" && v == old) edit.remove(k)
+        val eviction = GrantPolicy.evict(order, HTML_TREE_LIMIT)
+        val kept = eviction.kept.toMutableList()
+        val edit = p.edit().putString(docKey, tree.toString())
+        val all = p.all
+        for (old in eviction.evicted) {
+            releaseHtmlGrant(context, old)
+            for ((k, v) in all) if (isHtmlTreeKey(k) && v == old) edit.remove(k)
         }
-        edit.putString("html_tree_order", order.joinToString("\n")).apply()
+        if (previous != null && previous != tree.toString() && previous !in eviction.evicted) {
+            val remaining = all.filter { (k, v) -> isHtmlTreeKey(k) && k != docKey && v is String && v !in eviction.evicted }.values.map { it as String } + tree.toString()
+            if (previous in GrantPolicy.unreferenced(listOf(previous), remaining)) {
+                releaseHtmlGrant(context, previous)
+                kept.remove(previous)
+            }
+        }
+        edit.putString("html_tree_order", kept.joinToString("\n")).apply()
     }
 
+    /** Forgets the folder of [doc] and releases its read grant unless another document still uses the same folder. */
     fun forgetHtmlFolder(context: Context, doc: Uri) {
-        prefs(context).edit().remove("html_tree_${keyFor(doc)}").apply()
+        val p = prefs(context)
+        val docKey = "html_tree_${keyFor(doc)}"
+        val tree = p.getString(docKey, null)
+        val edit = p.edit().remove(docKey)
+        if (tree != null) {
+            val remaining = p.all.filter { (k, v) -> isHtmlTreeKey(k) && k != docKey && v is String }.values.map { it as String }
+            if (tree in GrantPolicy.unreferenced(listOf(tree), remaining)) {
+                releaseHtmlGrant(context, tree)
+                edit.putString("html_tree_order", readHtmlTreeOrder(p).filter { it != tree }.joinToString("\n"))
+            }
+        }
+        edit.apply()
+    }
+
+    private fun isHtmlTreeKey(key: String) = key.startsWith("html_tree_") && key != "html_tree_order"
+
+    private fun readHtmlTreeOrder(p: android.content.SharedPreferences): List<String> =
+        (p.getString("html_tree_order", "") ?: "").split('\n').filter { it.isNotEmpty() }
+
+    private fun releaseHtmlGrant(context: Context, tree: String) {
+        runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(tree), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
     }
 
     // ---- media ----
@@ -197,8 +229,6 @@ object ViewerStateStore {
 
     // ---- images ----
     /** 0 = fit screen, 1 = fit width; shared by every picture. */
-    fun imageFit(context: Context): Int = prefs(context).getInt("image_fit", 0).coerceIn(0, 1)
-    fun saveImageFit(context: Context, mode: Int) { prefs(context).edit().putInt("image_fit", mode.coerceIn(0, 1)).apply() }
 
     // ---- text / code / markdown / html ----
     fun textScrollY(context: Context, uri: Uri): Int = prefs(context).getInt("text_scroll_${keyFor(uri)}", 0).coerceAtLeast(0)
@@ -228,8 +258,18 @@ object ViewerStateStore {
         prefs(context).edit().putLong("hex_off_${keyFor(uri)}", offset.coerceAtLeast(0)).apply()
     }
 
-    fun textSizeSp(context: Context): Float = prefs(context).getFloat("text_size_sp", 15f).coerceIn(10f, 30f)
-    fun saveTextSizeSp(context: Context, sp: Float) { prefs(context).edit().putFloat("text_size_sp", sp).apply() }
+    /**
+     * Text size as a relative scale (1.0 = the reader's own baseline), shared by every text reader; see [TextScale]. Stored as a
+     * scale rather than an absolute sp value. Users who had picked a size before this existed keep it: the old absolute size is
+     * read once and converted (the legacy key is left alone, so downgrading never loses it).
+     */
+    fun textScale(context: Context): Float {
+        val p = prefs(context)
+        if (p.contains("text_scale_v2")) return TextScale.clamp(p.getFloat("text_scale_v2", TextScale.DEFAULT))
+        if (p.contains("text_size_sp")) return TextScale.fromLegacySp(p.getFloat("text_size_sp", TextScale.NORMAL_BASE_SP))
+        return TextScale.DEFAULT
+    }
+    fun saveTextScale(context: Context, scale: Float) { prefs(context).edit().putFloat("text_scale_v2", TextScale.clamp(scale)).apply() }
     fun wordWrap(context: Context): Boolean = prefs(context).getBoolean("text_word_wrap", false)
     fun saveWordWrap(context: Context, wrap: Boolean) { prefs(context).edit().putBoolean("text_word_wrap", wrap).apply() }
 
@@ -287,9 +327,7 @@ object ViewerStateStore {
     fun dismissSiblingPrompt(context: Context) { prefs(context).edit().putInt("sibling_prompt_dismissed", siblingPromptDismissals(context) + 1).apply() }
 
     // ---- Office-style documents ----
-    /** true = the alternate layout (reflow / one slide at a time / fit columns); per kind: 0 document, 1 slides, 2 sheets. */
-    fun officeAltLayout(context: Context, kind: Int): Boolean = prefs(context).getBoolean("office_alt_$kind", false)
-    fun saveOfficeAltLayout(context: Context, kind: Int, alt: Boolean) { prefs(context).edit().putBoolean("office_alt_$kind", alt).apply() }
+    // The old per-kind layout choice (reflow / all slides / fit columns) is gone; saved values under "office_alt_*" are simply never read.
     fun documentPosition(context: Context, uri: Uri): Int = prefs(context).getInt("doc_pos_${keyFor(uri)}", 0).coerceAtLeast(0)
     fun saveDocumentPosition(context: Context, uri: Uri, position: Int) {
         prefs(context).edit().putInt("doc_pos_${keyFor(uri)}", position.coerceAtLeast(0)).apply()

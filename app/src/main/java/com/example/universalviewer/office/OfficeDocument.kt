@@ -35,7 +35,17 @@ object OfficeEngine {
     /** Extensions the layout-preserving renderer can open. */
     fun supports(extension: String): Boolean = extension.lowercase() in SUPPORTED
 
+    /** Opens [pkg] as whatever it really is: see [OfficeFormats.sniff]. [hint] is the extension chosen from the name / MIME type. */
+    fun openSniffed(pkg: OfficePackage, hint: String, images: ImageEncoder): OfficeDocument =
+        open(pkg, OfficeFormats.sniff(pkg, hint), images)
+
     class UnsupportedFormat(message: String) : java.io.IOException(message)
+
+    /** A valid package with nothing to show (for example an OpenDocument style template with no body). */
+    class EmptyDocument(message: String) : java.io.IOException(message)
+
+    /** A part is beyond what can be shown safely (element count, size). */
+    class TooLarge(message: String) : java.io.IOException(message)
 
     /** Opens by extension. Throws [UnsupportedFormat] for binary legacy formats and java.io.IOException for damaged files. */
     fun open(pkg: OfficePackage, extension: String, images: ImageEncoder): OfficeDocument {
