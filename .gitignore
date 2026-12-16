@@ -7,4 +7,4 @@ app/build/*
 .DS_Store
 *.hprof
 captures/
-build/
+/build/
