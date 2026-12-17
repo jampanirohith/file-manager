@@ -3,17 +3,17 @@ plugins {
 }
 
 android {
-    namespace = "com.example.universalviewer"
+    namespace = "com.filemanager.app"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.example.universalviewer"
+        applicationId = "com.filemanager.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 9
-        versionName = "1.8"
+        versionCode = 17
+        versionName = "3.5"
 
         // LibVLC ships native libraries for every ABI; keep the ones real devices use to hold the APK size down.
         ndk {
@@ -37,6 +37,46 @@ android {
     }
 }
 
+// Files that older versions of this project had and newer ones removed. A new zip unpacked over an old folder cannot delete them, and some do
+// harm: the app always runs in night mode, so an old res/values-night/colors.xml silently repaints every screen (a purple accent and grey
+// surfaces instead of this version's colours) and an old res/values-night/themes.xml restyles every dialog. They are removed before
+// resources are merged, and the build says so.
+val obsoleteFiles = listOf(
+    "src/main/res/values-night/colors.xml",
+    "src/main/res/values-night/themes.xml",
+    "src/main/java/com/filemanager/app/ViewerDock.kt"
+)
+// 3.5 renamed the package from com.example.universalviewer to com.filemanager.app. Unpacking this zip over an older folder leaves the old
+// source folders behind, and their files would be compiled against a package and resources that no longer exist.
+val obsoleteSourceFolders = listOf(
+    "src/main/java/com/example/universalviewer",
+    "src/test/java/com/example/universalviewer",
+    "src/androidTest/java/com/example/universalviewer"
+)
+val removeObsoleteFiles by tasks.registering {
+    val projectDir = layout.projectDirectory
+    val names = obsoleteFiles
+    val folders = obsoleteSourceFolders
+    outputs.upToDateWhen { false }
+    doLast {
+        for (name in folders) {
+            val dir = projectDir.dir(name).asFile
+            if (dir.isDirectory && dir.deleteRecursively()) logger.lifecycle("Removed $name (the package was renamed in 3.5)")
+            val parent = dir.parentFile
+            if (parent != null && parent.isDirectory && parent.list().isNullOrEmpty()) parent.delete()
+        }
+        for (name in names) {
+            val file = projectDir.file(name).asFile
+            if (file.isFile && file.delete()) logger.lifecycle("Removed $name (left over from an older version of this project)")
+        }
+        val night = projectDir.dir("src/main/res/values-night").asFile
+        if (night.isDirectory && night.list().isNullOrEmpty()) night.delete()
+    }
+}
+tasks.configureEach {
+    if (name == "preBuild" || (name.startsWith("merge") && name.endsWith("Resources")) || name.startsWith("lintAnalyze")) dependsOn(removeObsoleteFiles)
+}
+
 dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.core.ktx)
@@ -57,6 +97,18 @@ dependencies {
     // SAF helpers for safe ZIP extraction to user-selected folders.
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.recyclerview:recyclerview:1.4.0")
+
+    // Pairing: a QR code is drawn with ZXing core (Apache-2.0, no Android parts) and read with Google's code scanner, which runs in
+    // Google Play services and needs no camera permission. Typing the code works without it.
+    implementation("com.google.zxing:core:3.5.4")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+
+    // Google Drive sign-in (Identity AuthorizationClient). Needs Google Play services on the phone and an OAuth client set up by whoever
+    // builds the app; see README.
+    implementation("com.google.android.gms:play-services-auth:22.0.0")
+
+    // Periodic Common Storage sync.
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.espresso.core)

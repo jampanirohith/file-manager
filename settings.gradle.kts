@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "UniversalViewer"
+rootProject.name = "FileManager"
 include(":app")

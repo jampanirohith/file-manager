@@ -1,0 +1,97 @@
+package com.filemanager.app.fm
+
+import android.content.Context
+import android.provider.MediaStore
+import com.filemanager.app.FileClassifier
+import com.filemanager.app.hub.Diag
+import com.filemanager.app.storage.Capabilities
+import com.filemanager.app.storage.Categories
+import com.filemanager.app.storage.Category
+import com.filemanager.app.storage.SortSpec
+import com.filemanager.app.storage.StorageException
+import com.filemanager.app.storage.StorageItem
+import com.filemanager.app.storage.StorageRegistry
+import java.io.File
+
+/**
+ * Files grouped by kind, read from the system media index (MediaStore) so a count is one query, not a walk over the whole phone.
+ * Images, videos and music follow the media permissions; documents, archives, APKs and the rest need All files access.
+ * Files the index does not know yet (just created, or in a folder Android does not scan) appear after the next media scan.
+ *
+ * A query the system refuses is never reported as "nothing found": it is written to Diagnostics and thrown, so the screen can say so.
+ */
+class CategoryRepository(private val context: Context, private val registry: StorageRegistry) {
+
+    /** The length of a video is a column of the media index from Android 10; before that the list simply has no durations. */
+    private val hasDuration = android.os.Build.VERSION.SDK_INT >= 29
+
+    private val projection = arrayOf(
+        MediaStore.Files.FileColumns.DATA, MediaStore.Files.FileColumns.DISPLAY_NAME, MediaStore.Files.FileColumns.SIZE,
+        MediaStore.Files.FileColumns.DATE_MODIFIED, MediaStore.Files.FileColumns.MIME_TYPE
+    ).let { if (hasDuration) it + "duration" else it }
+
+    private val uri get() = MediaStore.Files.getContentUri("external")
+
+    /** How many files the category holds, or -1 when it cannot be counted (no access, or Downloads, which is a folder). */
+    fun count(category: Category): Int {
+        val sel = Categories.selection(category) ?: return -1
+        return try {
+            context.contentResolver.query(uri, arrayOf(MediaStore.Files.FileColumns._ID), sel.clause, sel.args.toTypedArray(), null)?.use { it.count } ?: -1
+        } catch (e: Exception) { Diag.log("category", "counting ${category.id} failed", e); -1 }
+    }
+
+    /**
+     * The files of [category], at most [limit], in the order of [sort]. Rows whose file is gone or outside every location are dropped.
+     * The query orders by one plain column and the chosen order is applied in memory; if even that is refused the query is tried again
+     * without any order. Throws [StorageException] when the system refuses every attempt.
+     */
+    fun list(category: Category, sort: SortSpec, limit: Int = LIMIT): List<StorageItem> {
+        val sel = Categories.selection(category) ?: return emptyList()
+        var failure: Exception? = null
+        for (order in listOf<String?>(Categories.QUERY_ORDER, null)) {
+            try {
+                return read(sel.clause, sel.args, order, limit).sortedWith(sort.comparator())
+            } catch (e: SecurityException) {
+                Diag.log("category", "${category.id}: the system refused the query", e)
+                throw StorageException(StorageException.Kind.DENIED, "Access to files hasn't been allowed", e)
+            } catch (e: Exception) {
+                Diag.log("category", "${category.id}: query failed${if (order == null) "" else ", trying again without an order"}", e)
+                failure = e
+            }
+        }
+        throw StorageException(StorageException.Kind.IO, "Android didn't give the list of ${category.label.lowercase()}. Open Settings, Diagnostics for the reason.", failure)
+    }
+
+    private fun read(clause: String, args: List<String>, order: String?, limit: Int): List<StorageItem> {
+        val out = ArrayList<StorageItem>()
+        val cursor = context.contentResolver.query(uri, projection, clause, args.toTypedArray(), order)
+            ?: throw StorageException(StorageException.Kind.IO, "The media index did not answer")
+        cursor.use { c ->
+            val iData = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATA)
+            val iName = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            val iSize = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+            val iDate = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_MODIFIED)
+            val iMime = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
+            val iDuration = if (hasDuration) c.getColumnIndex("duration") else -1
+            val capabilities = HashMap<String, Capabilities>()   // one lookup per volume, not one file check per row
+            while (c.moveToNext() && out.size < limit) {
+                val path = c.getString(iData) ?: continue
+                val file = File(path)
+                if (!file.isFile) continue
+                val owner = registry.localOwnerOf(path) ?: continue
+                val name = c.getString(iName)?.takeIf { it.isNotBlank() } ?: file.name
+                out += StorageItem(
+                    storageId = owner.id, itemId = file.path, parentId = file.parent, name = name, isDirectory = false,
+                    size = c.getLong(iSize), modifiedAt = c.getLong(iDate) * 1000L,
+                    mime = c.getString(iMime) ?: FileClassifier.mimeForName(name), isHidden = name.startsWith("."),
+                    capabilities = capabilities.getOrPut(owner.id) { owner.getItem(owner.rootId)?.capabilities ?: Capabilities.READ_ONLY },
+                    relativePath = file.path.removePrefix(owner.rootId).trimStart('/'), sourceLabel = owner.label,
+                    durationMs = if (iDuration >= 0 && !c.isNull(iDuration)) c.getLong(iDuration).coerceAtLeast(0L) else 0L
+                )
+            }
+        }
+        return out
+    }
+
+    companion object { const val LIMIT = 20_000 }
+}

@@ -3,4 +3,6 @@
     <cache-path name="universal_viewer_cache" path="." />
     <!-- Android 9 only: files this app wrote to Downloads (Android 10+ uses MediaStore URIs). -->
     <external-path name="downloads" path="Download/" />
+    <!-- Files the file manager opens or shares straight from shared storage and from SD / USB volumes (all of them live under /storage). -->
+    <root-path name="storage_volumes" path="storage/" />
 </paths>

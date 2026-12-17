@@ -1,4 +1,4 @@
-Third-party notices - File Viewer
+Third-party notices - File Manager
 
 This file ships inside the app/ module and the same text is shown in the app. Update both when a dependency changes. It is a plain statement of what the app uses, not legal advice.
 
@@ -18,7 +18,7 @@ Everything else in the module (PDF structure reader, Markdown parser, JSON/CSV/X
 
 LibVLC (LGPL-2.1-or-later)
 
-File Viewer uses the LibVLC library for video. LibVLC is developed by VideoLAN and released under the GNU Lesser General Public License, version 2.1 or later. LibVLC is not "VLC media player" and this app is not affiliated with or endorsed by VideoLAN.
+File Manager uses the LibVLC library for video. LibVLC is developed by VideoLAN and released under the GNU Lesser General Public License, version 2.1 or later. LibVLC is not "VLC media player" and this app is not affiliated with or endorsed by VideoLAN.
 
 What the licence asks of a distributor, and how this project stands:
 

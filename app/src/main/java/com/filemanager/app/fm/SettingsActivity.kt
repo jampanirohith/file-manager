@@ -1,0 +1,306 @@
+package com.filemanager.app.fm
+
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
+import com.filemanager.app.BackPolicy
+import com.filemanager.app.R
+import com.filemanager.app.ShareCache
+import com.filemanager.app.UvPalette
+import com.filemanager.app.ViewerUi
+import com.filemanager.app.ViewerUtils
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import com.filemanager.app.hub.HostService
+import com.filemanager.app.storage.AccessMode
+import com.filemanager.app.storage.PathUtil
+import com.filemanager.app.storage.ViewMode
+import java.util.concurrent.Executors
+
+/**
+ * Settings of the file manager. Rows are flat cards, one per group, with hairlines between rows: Files, Access, Sync, Storage, About. Sections for later features
+ * (accounts, paired phones) are added through [extraSections], so this screen does not change when they arrive.
+ */
+class SettingsActivity : AppCompatActivity() {
+
+    private lateinit var services: AppServices
+    private lateinit var column: LinearLayout
+    private val io = Executors.newSingleThreadExecutor(SafeThreads.factory("uv-settings"))
+    private var afterNetwork: (() -> Unit)? = null
+    private val networkPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        services.applyVisibility()
+        val next = afterNetwork; afterNetwork = null
+        if (granted) next?.invoke() else build()
+    }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private fun withNetwork(block: () -> Unit, otherwise: () -> Unit = {}) {
+        if (LocalNetwork.granted(this)) block() else {
+            LocalNetwork.ensure(this, { afterNetwork = block; networkPermission.launch(LocalNetwork.PERMISSION) }, block)
+            otherwise()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ViewerUi.edgeToEdge(this)
+        services = AppServices.get(this)
+        val p = UvPalette.from(this)
+        fun dp(v: Int) = ViewerUtils.dp(this, v)
+        val back = ViewerUi.iconButton(this, R.drawable.ic_back, "Back") { BackPolicy.up(this) }
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(4), 0)
+            addView(back)
+            addView(TextView(this@SettingsActivity).apply {
+                text = "Settings"; textSize = 22f; setTextColor(p.foreground); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
+        }
+        column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(24)) }
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(column) }
+        WidthCap.install(scroll, column)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(p.background)
+            addView(header, LinearLayout.LayoutParams(-1, dp(56)))
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        setContentView(root)
+        ViewerUi.padForSystemBars(root)
+        BackPolicy.install(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        build()
+        // The hub opens the Keystore the first time, so it is created off the main thread; the screen is rebuilt when it is ready.
+        if (services.hubOrNull == null) services.inBackground { services.ensureHub(); services.main.post { if (!isFinishing) build() } }
+    }
+
+    override fun onDestroy() { io.shutdownNow(); super.onDestroy() }
+
+    // ---- Building the rows -------------------------------------------------------------------------------
+
+    private fun build() {
+        column.removeAllViews()
+        val s = services.settings
+        section("Files") {
+            switchRow("Show hidden files", "Files and folders whose name starts with a dot", s.showHidden) { s.showHidden = it }
+            choiceRow("Default view", if (s.viewMode == ViewMode.GRID) "Grid" else "List") {
+                ViewerUi.showChoiceDialog(this@SettingsActivity, "Default view", listOf(ViewerUi.ChoiceOption("List"), ViewerUi.ChoiceOption("Grid")), if (s.viewMode == ViewMode.GRID) 1 else 0) { i ->
+                    s.viewMode = if (i == 1) ViewMode.GRID else ViewMode.LIST; build()
+                }
+            }
+            choiceRow("Sort by", FmDialogs.sortLabel(s.sort)) { FmDialogs.sort(this@SettingsActivity, s.sort) { spec -> s.sort = spec; build() } }
+            switchRow("Search in all locations", "Off: search only the folder you are in", s.searchAllLocations) { s.searchAllLocations = it }
+        }
+        devicesSection()
+        commonSection()
+        driveSection()
+        val mode = AccessProbe.mode(this)
+        section("Access") {
+            choiceRow("File access", AccessFlow.describe(mode)) {
+                if (mode == AccessMode.FULL) AccessFlow.openAllFilesPage(this@SettingsActivity)
+                else AccessFlow.explain(this@SettingsActivity, mode, { perms -> requestPermissions(perms, 7) })
+            }
+            note(
+                if (mode == AccessMode.FULL) "File Manager can open, copy, move, rename and delete files in your folders. Tap to review or turn it off."
+                else "Allow access to all files to see documents, downloads and other folders. Files other apps send to File Manager always open."
+            )
+        }
+        section("Sync") {
+            switchRow("Use mobile data for Google Drive", "Off: Drive files are uploaded and downloaded only on Wi-Fi. Phone-to-phone sync always needs a shared Wi-Fi.", s.syncOnMobileData) { s.syncOnMobileData = it }
+        }
+        section("Storage") {
+            val detail = choiceRowView("Clear temporary files", "Calculating…") {
+                io.execute {
+                    OpenCache.clear(applicationContext)
+                    runCatching { com.filemanager.app.TempFileManager.cleanup(applicationContext) }
+                    runCatching { ShareCache.root(applicationContext).deleteRecursively() }
+                    runCatching { services.thumbs.clearDisk() }
+                    services.main.post { if (!isFinishing) build() }
+                }
+            }
+            val saved = choiceRowView("Clear saved folder views", "Calculating…") {
+                io.execute {
+                    runCatching { services.listings.clear() }
+                    services.main.post { if (!isFinishing) build() }
+                }
+            }
+            io.execute {
+                val temp = OpenCache.size(applicationContext) + sizeOf(ShareCache.root(applicationContext)) + runCatching { services.thumbs.diskSize() }.getOrDefault(0L)
+                val views = runCatching { services.listings.size() }.getOrDefault(0L)
+                services.main.post {
+                    if (isFinishing) return@post
+                    detail.text = if (temp <= 0) "Nothing to clear" else PathUtil.formatSize(temp) + " of copies and thumbnails"
+                    saved.text = if (views <= 0) "Nothing saved" else PathUtil.formatSize(views) + " · lets other devices and Drive be browsed offline"
+                }
+            }
+        }
+        section("About") {
+            val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty()
+            choiceRow("File Manager", "Version $version") { }
+            choiceRow("Diagnostics", "Why Drive or paired devices don't work: the details, to copy or share") { FmDialogs.report(this@SettingsActivity, "Diagnostics", DiagReport.build(this@SettingsActivity, services)) }
+            note("A file manager and viewer. Every viewer works offline; files stay on your devices unless you add a cloud account or a paired phone yourself.")
+        }
+    }
+
+    // ---- Devices, Common Storage, Google Drive -------------------------------------------------------------
+
+    private fun devicesSection() {
+        val hub = services.hubOrNull
+        section("Devices") {
+            if (hub == null) { note("Loading…"); return@section }
+            choiceRow("Name of this device", hub.deviceName) {
+                FmDialogs.prompt(this, "Name of this device", hub.deviceName, "Name", "Save", false, { if (it.isBlank()) "Enter a name" else null }) { n ->
+                    io.execute { hub.deviceName = n; services.main.post { if (!isFinishing) build() } }
+                }
+            }
+            switchRow("Make this device available", "Paired devices on the same Wi-Fi can browse and copy files from this phone. A notification shows while it is on.", hub.available) { on ->
+                if (on) withNetwork({
+                    io.execute { hub.available = true; services.main.post { HostService.sync(this, true); build() } }
+                    if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }, { build() }) else io.execute { hub.available = false; services.main.post { HostService.sync(this, hub.backgroundWanted) } }
+            }
+            for (d in hub.devices()) {
+                val state = when (hub.linkState(d.deviceId)) {
+                    com.filemanager.app.device.LinkState.CONNECTED -> "Connected"
+                    com.filemanager.app.device.LinkState.UNREACHABLE -> "Not reachable now"
+                    else -> "Paired"
+                }
+                choiceRow(d.name, state + if (d.commonStorage) " · shares Common Storage" else "") { DeviceDialogs.manage(this, services, d) { build() } }
+            }
+            choiceRow("Add device", "Pair another phone or tablet with a QR code") { withNetwork({ startActivity(Intent(this, PairActivity::class.java)) }) }
+            note("Devices find each other on the same Wi-Fi (one phone's hotspot works too). Another phone can only open this one while it is paired and either has File Manager open or \"Make this device available\" is on. A paired phone can read files here; it cannot change or delete them.")
+        }
+    }
+
+    private fun commonSection() {
+        val hub = services.hubOrNull ?: return
+        section("Common Storage") {
+            switchRow("Common Storage", "One folder copied between your paired devices, available offline on each. It syncs by itself, all the time, while the devices are on the same Wi-Fi.", hub.commonEnabled) { on ->
+                if (on) CommonSetup.turnOn(this, services) { build() } else io.execute { hub.commonEnabled = false; services.main.post { build() } }
+            }
+            if (hub.commonEnabled) {
+                val last = if (hub.lastSyncAt > 0) "Last synced " + if (SyncText.isJustNow(hub.lastSyncAt, System.currentTimeMillis())) "just now" else android.text.format.DateUtils.getRelativeTimeSpanString(hub.lastSyncAt, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS) else "Not synced yet"
+                choiceRow("Sync now", last) {
+                    withNetwork({
+                        Toast.makeText(this, "Syncing…", Toast.LENGTH_SHORT).show()
+                        io.execute { val r = hub.syncNow(); services.main.post { if (!isFinishing) { Toast.makeText(this, SyncText.of(r), Toast.LENGTH_LONG).show(); build() } } }
+                    })
+                }
+                choiceRow("Remove Common Storage from this phone", "Deletes this phone's copy. Your other devices keep theirs.") {
+                    FmDialogs.confirm(this, "Remove Common Storage from this phone?", "Everything in Common Storage on this phone is deleted from this phone only. Devices that share it keep their copies, and you can set it up again later.", "Remove") {
+                        io.execute { services.removeCommonCopy(); services.main.post { if (!isFinishing) { Toast.makeText(this, "Removed from this phone", Toast.LENGTH_SHORT).show(); build() } } }
+                    }
+                }
+                note("Deleting a file in Common Storage deletes it on every device; each device keeps it in Recently deleted for 30 days. If two devices change the same file, both versions are kept.")
+            }
+        }
+    }
+
+    private fun driveSection() {
+        section("Google Drive") {
+            val emails = services.drive.emails()
+            for (e in emails) choiceRow(e, "Signed in · tap to remove") { DeviceDialogs.manageDrive(this, services, e) { build() } }
+            choiceRow("Add Google account", "Browse, upload and keep Drive files offline") { startActivity(Intent(this, DriveSignInActivity::class.java)) }
+            choiceRow("Drive sign-in help", "The package name and key Google needs before it allows Drive") { DriveHelp.show(this) }
+            note("Sign-in is Google's own screen, so this app never sees your password. Files you keep offline are the only Drive data stored on this phone.")
+        }
+    }
+
+    private fun sizeOf(f: java.io.File): Long = if (!f.exists()) 0L else f.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    // ---- Row helpers -------------------------------------------------------------------------------------
+
+    private fun dp(v: Int) = ViewerUtils.dp(this, v)
+
+    /** The rounded card the rows of the current section live in; null between sections and after a note. */
+    private var group: LinearLayout? = null
+
+    private fun section(title: String, body: () -> Unit) {
+        val p = UvPalette.from(this)
+        group = null
+        column.addView(TextView(this).apply {
+            text = title; textSize = 13f; setTextColor(p.accent); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(8), dp(20), 0, dp(8))
+            androidx.core.view.ViewCompat.setAccessibilityHeading(this, true)
+        })
+        body()
+        group = null
+    }
+
+    private fun note(text: String) {
+        val p = UvPalette.from(this)
+        group = null
+        column.addView(TextView(this).apply { this.text = text; textSize = 12.5f; setTextColor(p.secondary); setPadding(dp(8), dp(8), dp(8), 0) })
+    }
+
+    /** Adds a row to the section's card (creating it on the first row) with a hairline above every row but the first. */
+    private fun addRow(row: View) {
+        val p = UvPalette.from(this)
+        val g = group ?: LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ViewerUi.glass(this@SettingsActivity, 16, ViewerUi.Glass.PANEL)
+            clipToOutline = true
+        }.also { group = it; column.addView(it, LinearLayout.LayoutParams(-1, -2)) }
+        if (g.childCount > 0) g.addView(View(this).apply { setBackgroundColor(p.hairline) }, LinearLayout.LayoutParams(-1, 1).apply { marginStart = dp(16); marginEnd = dp(16) })
+        g.addView(row, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun card(): LinearLayout {
+        return LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = ViewerUi.ripple(this@SettingsActivity, null)
+            isClickable = true; isFocusable = true
+        }
+    }
+
+    private fun texts(title: String, detail: String?): LinearLayout {
+        val p = UvPalette.from(this)
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@SettingsActivity).apply { text = title; textSize = 15.5f; setTextColor(p.foreground) })
+            addView(TextView(this@SettingsActivity).apply {
+                text = detail.orEmpty(); textSize = 13f; setTextColor(p.secondary); visibility = if (detail.isNullOrEmpty()) View.GONE else View.VISIBLE
+            })
+        }
+    }
+
+    /** A tappable row; returns its detail line so it can be updated once a value is known. */
+    private fun choiceRowView(title: String, detail: String, onClick: () -> Unit): TextView {
+        val c = card().apply { setOnClickListener { onClick() } }
+        val t = texts(title, detail)
+        c.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
+        addRow(c)
+        return t.getChildAt(1) as TextView
+    }
+
+    private fun choiceRow(title: String, detail: String, onClick: () -> Unit) { choiceRowView(title, detail, onClick) }
+
+    private fun switchRow(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+        val p = UvPalette.from(this)
+        val sw = SwitchCompat(this).apply {
+            isChecked = checked
+            thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(p.accent, p.secondary))
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf((p.accent and 0x00FFFFFF) or 0x66000000, getColor(R.color.uv_progress_track)))
+            setOnCheckedChangeListener { _, on -> onChange(on) }
+        }
+        val c = card().apply { setOnClickListener { sw.toggle() } }
+        c.addView(texts(title, detail), LinearLayout.LayoutParams(0, -2, 1f))
+        c.addView(sw)
+        addRow(c)
+    }
+}

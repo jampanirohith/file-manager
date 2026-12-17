@@ -9,17 +9,34 @@
 
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
-    <!-- Optional, user-granted: lets the viewer step through the other pictures in the folder of the one that was opened.
-         Nothing is read until the user turns it on; every viewer works without it. -->
+    <!-- User-granted, never assumed: the file manager shows photos, videos and audio with these, and every folder with All files
+         access (asked for on a Settings page, after an explanation). Every viewer still works without any of them. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <!-- "All files access", for the same optional feature only (neighbouring pictures of a lone photo). Release review: Google Play
-         limits this permission to apps whose core purpose needs it, so a store build should drop it and rely on the folder picker
-         ("Choose a folder") that already works without it. See README, "Permissions". -->
+    <!-- Android 13 and newer: photos, videos and audio, allowed separately from All files access. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- "All files access": the core of a file manager (browse, copy, move, rename, delete in any folder). Google Play restricts this
+         permission to apps whose core purpose needs it and asks for a declaration; a store build that cannot make that declaration
+         should drop it and keep the limited mode (media only) that already works. See README, "Permissions". -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- A copy, move or delete keeps running in the background while the app is not on screen (one notification, with Cancel). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Paired devices (phone to phone on the same Wi-Fi) and Google Drive. No Bluetooth, no location, no camera permission: the QR code
+         is read by Google's code scanner, which has its own camera access, and devices are found with mDNS on the local network. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 17 and newer: talking to other devices on the local network (and listening for them) is a runtime permission, asked for
+         with an explanation the first time a paired-device feature is used. Older versions ignore it. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- mDNS discovery of paired devices; also the prerequisite for the connected-device foreground service type. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- "Make this device available" keeps listening for paired devices with a visible notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 
     <!-- Lets "All files access" open its own Settings page on Android 11+ (package visibility). -->
     <queries>
@@ -32,21 +49,52 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:name=".UvApp"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.UniversalViewer"
+        android:theme="@style/Theme.FileManager"
         android:enableOnBackInvokedCallback="true"
         tools:targetApi="33">
 
-        <!-- Intentionally no MAIN/LAUNCHER filter: this app is an Open-with utility. -->
+        <!-- The launcher screen: Home and Browse. Open-with and Share are handled by MainActivity below, not here. -->
+        <activity
+            android:name=".fm.FileManagerActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustNothing"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".fm.SettingsActivity" android:exported="false" />
+        <activity android:name=".fm.TrashActivity" android:exported="false" />
+        <!-- Add a device: show or scan a pairing code. -->
+        <activity android:name=".fm.PairActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <!-- No screen: opens Google's account and consent screen for Drive and returns. -->
+        <activity android:name=".fm.DriveSignInActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@style/Theme.FileManager.Launch" />
+
+        <!-- Keeps a copy, move or delete alive in the background. Only runs while a job is queued. -->
+        <service
+            android:name=".fm.TransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Listens for paired devices while "Make this device available" is on, with an ongoing notification that has a Turn off action. -->
+        <service
+            android:name=".hub.HostService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- Open with / Share: no launcher entry, it forwards each file to its viewer and finishes. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:excludeFromRecents="true"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.UniversalViewer.Launch">
+            android:theme="@style/Theme.FileManager.Launch">
             <!-- Open with: any MIME type. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -106,7 +154,7 @@
             android:name=".SaveToDownloadsActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:theme="@style/Theme.UniversalViewer.Transparent" />
+            android:theme="@style/Theme.FileManager.Transparent" />
         <activity
             android:name=".MediaViewerActivity"
             android:exported="false"

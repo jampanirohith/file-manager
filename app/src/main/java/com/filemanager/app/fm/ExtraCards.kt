@@ -1,0 +1,154 @@
+package com.filemanager.app.fm
+
+import android.app.Activity
+import android.text.format.DateUtils
+import com.filemanager.app.R
+import com.filemanager.app.device.LinkState
+import com.filemanager.app.hub.DeviceHub
+import com.filemanager.app.hub.Diag
+import com.filemanager.app.storage.PathUtil
+import com.filemanager.app.storage.StorageInfo
+
+/**
+ * The Home cards that go under "Other storage and devices": Common Storage, a card for each Google account and one for each paired
+ * device. Adding any of them is the single "Add storage" button on Home, not a card here. What is slow
+ * to find out (a Drive quota, whether a phone is reachable, the size of Common Storage) is fetched in the background by [refresh]
+ * and kept here; [cards] only reads it, so Home never waits for the network.
+ */
+class ExtraCards(
+    private val activity: Activity,
+    private val services: AppServices,
+    private val actions: Actions,
+    private val onChange: () -> Unit
+) {
+    interface Actions {
+        fun addDevice()
+        fun addDrive()
+        fun openLocation(storageId: String)
+        fun setupCommon()
+        fun syncNow()
+    }
+
+    // Google account sizes start from the last ones seen, so a card shows its numbers the moment Home opens and corrects them later.
+    private val drive = HashMap<String, StorageInfo?>().apply { for (e in services.drive.emails()) services.spaceCache.get("drive:$e")?.let { put(e, it) } }
+    @Volatile private var commonBytes = -1L
+    @Volatile private var commonAt = 0L
+    @Volatile private var driveAt = 0L
+    @Volatile private var lastProbe = 0L
+    @Volatile private var syncing = false
+    private var attached: DeviceHub? = null
+    private val listener: () -> Unit = { onChange() }
+
+    /** Drive quotas are fetched on their own thread: a slow or failing Google account must not hold up the paired devices, nor the other way round. */
+    private val driveIo = java.util.concurrent.Executors.newSingleThreadExecutor(SafeThreads.factory("uv-drive-about"))
+
+    /**
+     * Checking which devices answer can take twelve seconds when one is off, and adding up Common Storage reads every file it holds. Both
+     * run here, on their own thread: on the shared background thread they held up everything queued behind them (opening the hub, the
+     * listener, the sharing notification).
+     */
+    private val probeIo = java.util.concurrent.Executors.newSingleThreadExecutor(SafeThreads.factory("uv-device-probe"))
+
+    fun refresh(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        // A Google account's quota changes slowly: asked again after five minutes, or when asked for explicitly or never answered yet.
+        val unanswered = services.drive.emails().any { e -> synchronized(drive) { !drive.containsKey(e) } }
+        if (force || unanswered || now - driveAt > DRIVE_FRESH_MS) {
+            driveAt = now
+            try { driveIo.execute {
+                for (e in services.drive.emails()) {
+                    val d = services.drive.provider(e) ?: continue
+                    val info = try {
+                        d.about().let { StorageInfo(it.limit, if (it.limit >= 0) (it.limit - it.usage).coerceAtLeast(0) else -1L) }
+                    } catch (x: Exception) { Diag.log("drive", "could not read the storage size of an account: ${x.message ?: x.javaClass.simpleName}", x); null }
+                    // A failed read keeps the last size that was known instead of replacing it with nothing.
+                    synchronized(drive) { if (info != null || !drive.containsKey(e)) drive[e] = info }
+                    if (info != null && info.total > 0) services.spaceCache.put("drive:$e", info)
+                }
+                services.main.post { if (!activity.isFinishing) onChange() }
+            } } catch (_: java.util.concurrent.RejectedExecutionException) { /* the screen is gone */ }
+        }
+        services.inBackground {
+            val hub = services.ensureHub()
+            if (attached == null) { hub.addListener(listener); attached = hub }
+        }
+        try { probeIo.execute {
+            val hub = services.ensureHub()
+            val at = System.currentTimeMillis()
+            if (force || at - commonAt > COMMON_FRESH_MS) {
+                commonAt = at
+                commonBytes = hub.commonStorage?.engine?.snapshot()?.filter { !it.deleted && !it.isDir }?.sumOf { it.size } ?: -1L
+            }
+            if (LocalNetwork.granted(activity) && (force || at - lastProbe > 15_000) && hub.devices().isNotEmpty()) {
+                lastProbe = at
+                hub.probeAll()
+            }
+            services.main.post { if (!activity.isFinishing) onChange() }
+        } } catch (_: java.util.concurrent.RejectedExecutionException) { /* the screen is gone */ }
+    }
+
+    fun detach() { attached?.removeListener(listener); attached = null; driveIo.shutdown(); probeIo.shutdown() }
+
+    private companion object {
+        const val DRIVE_FRESH_MS = 5 * 60_000L
+        const val COMMON_FRESH_MS = 30_000L
+    }
+
+    fun setSyncing(on: Boolean) { syncing = on }
+
+    /** Called on the main thread each time Home renders. */
+    fun cards(): List<HomeCardModel> {
+        val hub = services.hubOrNull
+        val out = ArrayList<HomeCardModel>()
+
+        // Common Storage
+        out += when {
+            hub == null || !hub.commonEnabled -> HomeCardModel("common", "Common Storage", R.drawable.ic_common, "Off", status = "Tap to set up", onClick = { actions.setupCommon() })
+            hub.commonStorage == null -> HomeCardModel("common", "Common Storage", R.drawable.ic_common, "Needs access", status = "Allow all files access", onClick = { CommonSetup.needAccess(activity) })
+            else -> {
+                val peers = hub.syncPeers().size
+                val status = when {
+                    syncing -> "Syncing…"
+                    peers == 0 -> "Add a device to sync"
+                    hub.lastSyncAt > 0 -> "Synced " + if (SyncText.isJustNow(hub.lastSyncAt, System.currentTimeMillis())) "just now" else DateUtils.getRelativeTimeSpanString(hub.lastSyncAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
+                    else -> "Waiting for a device"
+                }
+                HomeCardModel(
+                    "common", "Common Storage", R.drawable.ic_common, if (commonBytes >= 0) PathUtil.formatCapacity(commonBytes) else "…",
+                    status = status, onClick = { actions.openLocation("common") }, onLongClick = { actions.syncNow() }
+                )
+            }
+        }
+
+        // Google Drive
+        val emails = services.drive.emails()
+        for (e in emails) {
+            val info = synchronized(drive) { drive[e] }
+            val label = if (emails.size == 1) "Google Drive" else e
+            out += if (info != null && info.total > 0) HomeCardModel(
+                "drive:$e", label, R.drawable.ic_cloud, PathUtil.formatCapacity(info.used), "| " + PathUtil.formatCapacity(info.total), info.usedFraction,
+                onClick = { actions.openLocation("drive:$e") }, onLongClick = { DeviceDialogs.manageDrive(activity, services, e) { refresh(true) } }
+            ) else HomeCardModel(
+                "drive:$e", label, R.drawable.ic_cloud, if (info == null && synchronized(drive) { drive.containsKey(e) }) "Open" else "…", status = e,
+                onClick = { actions.openLocation("drive:$e") }, onLongClick = { DeviceDialogs.manageDrive(activity, services, e) { refresh(true) } }
+            )
+        }
+
+        // Paired devices
+        for (d in hub?.devices().orEmpty()) {
+            val state = hub!!.linkState(d.deviceId)
+            val (primary, status) = when (state) {
+                LinkState.CONNECTED -> "Connected" to "Tap to browse"
+                LinkState.UNREACHABLE -> "Not reachable" to (if (hub.lastProblem(d.deviceId)?.startsWith("Not found") == true) "Open File Manager on it" else "Needs the same Wi-Fi")
+                LinkState.CONNECTING -> "Connecting…" to null
+                LinkState.UNKNOWN -> "Paired" to "Tap to browse"
+            }
+            out += HomeCardModel(
+                "dev:${d.deviceId}", d.name, R.drawable.ic_phone, primary, status = status,
+                onClick = { actions.openLocation("dev:${d.deviceId}") }, onLongClick = { DeviceDialogs.manage(activity, services, d) { refresh(true); onChange() } }
+            )
+        }
+
+        return out
+    }
+}

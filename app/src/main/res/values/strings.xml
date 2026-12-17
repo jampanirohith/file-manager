@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">File Viewer</string>
-    <string name="playback_notification_channel">File Viewer playback</string>
+    <string name="app_name">File Manager</string>
+    <string name="playback_notification_channel">File Manager playback</string>
 </resources>

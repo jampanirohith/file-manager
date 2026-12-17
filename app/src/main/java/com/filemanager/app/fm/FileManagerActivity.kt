@@ -1,0 +1,335 @@
+package com.filemanager.app.fm
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import com.filemanager.app.R
+import com.filemanager.app.hub.HostService
+import com.filemanager.app.UvPalette
+import com.filemanager.app.ViewerUi
+import com.filemanager.app.ViewerUtils
+import com.filemanager.app.storage.AccessMode
+import com.filemanager.app.storage.Category
+import java.util.concurrent.Executors
+
+/**
+ * The launcher screen: two destinations, Home and Browse, under one bottom bar. Home shows where files are (storage cards,
+ * categories, recently deleted); Browse is the folder view. Open-with and Share still go through [com.filemanager.app.MainActivity],
+ * which is unchanged, so this screen never sits in the way of a file another app sends here.
+ *
+ * Insets are handled once, here, at the root, and handed to the two screens as plain numbers: a child that consumes insets stops
+ * its siblings from receiving them on Android 9 and 10.
+ */
+class FileManagerActivity : AppCompatActivity() {
+
+    private enum class Tab { HOME, BROWSE }
+
+    private lateinit var services: AppServices
+    private lateinit var home: HomeScreen
+    private lateinit var browse: BrowseScreen
+    private lateinit var nav: LinearLayout
+    private lateinit var body: FrameLayout
+    private lateinit var homeItem: NavItem
+    private lateinit var browseItem: NavItem
+    private var tab = Tab.HOME
+    private var navWanted = true
+    private var imeVisible = false
+    private var lastMode: AccessMode? = null
+    private var barInset = 0
+
+    private val runtimePermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { onAccessMaybeChanged() }
+
+    private lateinit var extra: ExtraCards
+    private var afterNetwork: (() -> Unit)? = null
+    private val networkPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        services.applyVisibility()
+        val next = afterNetwork; afterNetwork = null
+        if (granted) next?.invoke()
+        extra.refresh(true)
+    }
+
+    /** Runs [block] once the local-network permission (Android 17 and newer) is granted, asking first with an explanation. */
+    private fun withNetwork(block: () -> Unit) {
+        LocalNetwork.ensure(this, { afterNetwork = block; networkPermission.launch(LocalNetwork.PERMISSION) }, block)
+    }
+
+    private fun go(storageId: String) { showBrowse(); browse.openFolder(storageId) }
+
+    private val extraActions = object : ExtraCards.Actions {
+        override fun addDevice() = withNetwork { startActivity(Intent(this@FileManagerActivity, PairActivity::class.java)) }
+        override fun addDrive() { startActivity(Intent(this@FileManagerActivity, DriveSignInActivity::class.java)) }
+        override fun openLocation(storageId: String) { if (storageId.startsWith("dev:")) withNetwork { go(storageId) } else go(storageId) }
+        override fun setupCommon() {
+            FmDialogs.confirm(
+                this@FileManagerActivity, "Set up Common Storage",
+                "One shared folder that is copied between your own phones and stays available offline on each. It is kept in a hidden folder on this phone, needs access to all files, and syncs with devices you add.",
+                "Turn on"
+            ) { CommonSetup.turnOn(this@FileManagerActivity, services) { home.refresh() } }
+        }
+        override fun syncNow() = withNetwork {
+            Toast.makeText(this@FileManagerActivity, "Syncing…", Toast.LENGTH_SHORT).show()
+            extra.setSyncing(true); home.refresh()
+            services.inBackground {
+                val summary = services.ensureHub().syncNow()
+                services.main.post {
+                    extra.setSyncing(false)
+                    if (!isFinishing) { Toast.makeText(this@FileManagerActivity, SyncText.of(summary), Toast.LENGTH_LONG).show(); home.refresh() }
+                }
+            }
+        }
+    }
+
+    private class NavItem(val root: LinearLayout, val icon: ImageView, val label: TextView)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ViewerUi.edgeToEdge(this)
+        services = AppServices.get(this)
+        val p = UvPalette.from(this)
+
+        // The bottom bar exists before either screen: BrowseScreen's constructor already asks for it to be shown or hidden
+        // (3.0 built it afterwards and crashed on launch with "lateinit property nav has not been initialized").
+        homeItem = navItem("Home", R.drawable.ic_home) { showHome() }
+        // Browse opens the list of every storage; a storage, a folder or a category is one step inside it and has no bottom bar.
+        browseItem = navItem("Browse", R.drawable.ic_folder) { showBrowse(); browse.openStorages() }
+        nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(getColor(R.color.uv_nav_bar))
+            addView(homeItem.root, LinearLayout.LayoutParams(0, ViewerUtils.dp(this@FileManagerActivity, 64), 1f))
+            addView(browseItem.root, LinearLayout.LayoutParams(0, ViewerUtils.dp(this@FileManagerActivity, 64), 1f))
+        }
+
+        home = HomeScreen(this, services, object : HomeScreen.Host {
+            override fun openCategory(c: Category) { showBrowse(); browse.openCategory(c) }
+            override fun openLocation(storageId: String) { showBrowse(); browse.openFolder(storageId) }
+            override fun openSearch() { showBrowse(); browse.openStorages(); browse.startSearch() }
+            override fun openSettings() { startActivity(Intent(this@FileManagerActivity, SettingsActivity::class.java)) }
+            override fun openTrash() { startActivity(Intent(this@FileManagerActivity, TrashActivity::class.java)) }
+            override fun requestAccess() { this@FileManagerActivity.requestAccess() }
+            override fun addStorage() { AddStorageDialog.show(this@FileManagerActivity, services, extraActions) }
+        })
+        extra = ExtraCards(this, services, extraActions) { if (tab == Tab.HOME) home.rerenderCards() }
+        home.extraCards = { extra.cards() }
+        browse = BrowseScreen(this, services, object : BrowseScreen.Host {
+            override fun showHome() { this@FileManagerActivity.showHome() }
+            override fun setNavVisible(visible: Boolean) { if (tab == Tab.BROWSE) { navWanted = visible; applyNav() } }
+            override fun requestAccess() { this@FileManagerActivity.requestAccess() }
+            override fun openSettings() { startActivity(Intent(this@FileManagerActivity, SettingsActivity::class.java)) }
+            override fun addStorage() { AddStorageDialog.show(this@FileManagerActivity, services, extraActions) }
+        })
+
+        browse.extraSelectionActions = { items -> SelectionActions.build(this, services, items) { browse.clearSelection() } }
+
+        body = FrameLayout(this).apply {
+            addView(home.view, FrameLayout.LayoutParams(-1, -1))
+            addView(browse.view, FrameLayout.LayoutParams(-1, -1))
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(p.background)
+            addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(nav, LinearLayout.LayoutParams(-1, -2))
+        }
+        setContentView(root)
+        installInsets(root)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (tab == Tab.BROWSE) { if (!browse.handleBack()) showHome() } else finish()
+            }
+        })
+
+        if (savedInstanceState != null) restore(savedInstanceState) else { selectTab(Tab.HOME) }
+
+        // Tidy up on a worker, never on the launch path: expired recycle-bin items and old temporary copies.
+        if (savedInstanceState == null) Executors.newSingleThreadExecutor(SafeThreads.factory("uv-fm-cleanup")).execute {
+            services.allTrash().forEach { (_, store) -> runCatching { store.purgeExpired() } }
+            runCatching { OpenCache.cleanup(applicationContext) }
+        }
+        // First launch without any access: explain what the permission is for and let the user decide (never just a system prompt).
+        if (savedInstanceState == null && !services.settings.accessExplained && AccessProbe.mode(this) != AccessMode.FULL) {
+            services.settings.accessExplained = true
+            root.post { requestAccess() }
+        }
+    }
+
+    // ---- Insets ----------------------------------------------------------------------------------------
+
+    private fun installInsets(root: View) {
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            imeVisible = ime.bottom > bars.bottom
+            barInset = bars.bottom
+            v.setPadding(bars.left, 0, bars.right, if (imeVisible) ime.bottom else 0)
+            home.setInsets(bars.top)
+            browse.setInsets(bars.top, if (imeVisible) 0 else bars.bottom)
+            applyNav()
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(root)
+    }
+
+    private fun applyNav() {
+        if (!::nav.isInitialized) return
+        val show = navWanted && !imeVisible
+        nav.visibility = if (show) View.VISIBLE else View.GONE
+        nav.setPadding(0, 0, 0, barInset)
+        // With the bar hidden (selection, paste) the content runs to the bottom edge and Browse pads its own action bars.
+    }
+
+    // ---- Tabs ------------------------------------------------------------------------------------------
+
+    private fun navItem(label: String, icon: Int, onClick: () -> Unit): NavItem {
+        val p = UvPalette.from(this)
+        val image = ImageView(this).apply { setImageDrawable(ViewerUi.icon(this@FileManagerActivity, icon, p.tertiary)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        val text = TextView(this).apply { this.text = label; textSize = 12f; setTextColor(getColor(R.color.uv_nav_inactive)); gravity = Gravity.CENTER }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            isClickable = true; isFocusable = true
+            contentDescription = label
+            background = ViewerUi.ripple(this@FileManagerActivity, null, 0)
+            setOnClickListener { onClick() }
+            addView(image, LinearLayout.LayoutParams(ViewerUtils.dp(this@FileManagerActivity, 24), ViewerUtils.dp(this@FileManagerActivity, 24)))
+            addView(text, LinearLayout.LayoutParams(-2, -2).apply { topMargin = ViewerUtils.dp(this@FileManagerActivity, 3) })
+        }
+        return NavItem(box, image, text)
+    }
+
+    private fun selectTab(t: Tab) {
+        tab = t
+        home.view.visibility = if (t == Tab.HOME) View.VISIBLE else View.GONE
+        browse.view.visibility = if (t == Tab.BROWSE) View.VISIBLE else View.GONE
+        val p = UvPalette.from(this)
+        fun paint(item: NavItem, icon: Int, active: Boolean) {
+            item.icon.setImageDrawable(ViewerUi.icon(this, icon, if (active) p.foreground else getColor(R.color.uv_nav_inactive)))
+            item.label.setTextColor(if (active) p.foreground else getColor(R.color.uv_nav_inactive))
+            item.root.isSelected = active
+        }
+        paint(homeItem, R.drawable.ic_home, t == Tab.HOME)
+        paint(browseItem, R.drawable.ic_folder, t == Tab.BROWSE)
+        if (t == Tab.HOME) { navWanted = true; applyNav(); home.refresh() }
+    }
+
+    private fun showHome() { browse.clearSelection(); selectTab(Tab.HOME) }
+    private fun showBrowse() { selectTab(Tab.BROWSE) }
+
+    // ---- Access ----------------------------------------------------------------------------------------
+
+    private fun requestAccess() {
+        AccessFlow.explain(this, AccessProbe.mode(this), { perms -> runtimePermissions.launch(perms) }) { }
+    }
+
+    private fun onAccessMaybeChanged() {
+        val mode = AccessProbe.mode(this)
+        if (mode != lastMode) {
+            lastMode = mode
+            browse.onAccessChanged()
+            if (tab == Tab.HOME) home.refresh()
+        }
+    }
+
+    // ---- Lifecycle -------------------------------------------------------------------------------------
+
+    // ---- A paired device asks to browse this one ------------------------------------------------------------
+
+    private var shareHub: com.filemanager.app.hub.DeviceHub? = null
+    private var shareDialog: android.app.AlertDialog? = null
+    private var shareWatching = false
+    private val shareListener: () -> Unit = { showShareRequest() }
+
+    private fun watchShareRequests() {
+        shareWatching = true
+        services.inBackground {
+            val hub = services.ensureHub()
+            services.main.post {
+                if (!shareWatching || isFinishing || isDestroyed) return@post
+                if (shareHub == null) { hub.addListener(shareListener); shareHub = hub }
+                showShareRequest()
+            }
+        }
+    }
+
+    private fun stopWatchingShareRequests() {
+        shareWatching = false
+        shareHub?.removeListener(shareListener); shareHub = null
+        shareDialog?.dismiss(); shareDialog = null
+    }
+
+    private fun showShareRequest() {
+        if (!shareWatching || isFinishing || isDestroyed || shareDialog?.isShowing == true) return
+        val device = shareHub?.pendingShareRequest ?: return
+        shareDialog = SharingSetup.askToBrowse(this, services, device) { shareDialog = null }
+    }
+
+    /** An SD card or USB drive was inserted or removed: Home and the storage list show the change at once. */
+    private val volumeListener: () -> Unit = {
+        if (!isFinishing && !isDestroyed) { if (tab == Tab.HOME) home.refresh(true); browse.onVolumesChanged() }
+    }
+
+    override fun onStart() {
+        super.onStart(); browse.onStart()
+        services.addVolumeListener(volumeListener)
+        watchShareRequests()
+        services.screenVisible(true)
+        // "Make this device available" and Common Storage's automatic sync survive a restart of the app, not of the phone: opening the app brings
+        // the notification and listener back, and a sync runs at once so the other devices are up to date as soon as the app is opened.
+        services.inBackground {
+            val hub = services.ensureHub()
+            if (hub.backgroundWanted) services.main.post { if (!isFinishing) HostService.sync(this, true) }
+            services.syncSoon()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Coming back from the all-files Settings page, from Settings, or after an SD card was removed.
+        val before = lastMode
+        lastMode = AccessProbe.mode(this)
+        if (before != null && before != lastMode) browse.onAccessChanged()
+        services.refreshLocationsAsync()                          // off the main thread, and only when Android said a storage came or went
+        services.inBackground { services.ensureHub().start() }   // picks up all-files access that was just allowed (Common Storage needs it)
+        extra.refresh()
+        if (tab == Tab.HOME) home.refresh()
+    }
+
+    override fun onStop() { services.removeVolumeListener(volumeListener); stopWatchingShareRequests(); browse.onStop(); services.screenVisible(false); super.onStop() }
+
+    override fun onDestroy() {
+        extra.detach(); home.onDestroy(); browse.onDestroy()
+        super.onDestroy()
+    }
+
+    /** The window was resized or rotated (this activity handles that itself): Browse works out its columns and margins again. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        com.filemanager.app.FontScale.apply(this)
+        browse.onWindowResized()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_TAB, tab.name)
+        browse.saveState(outState)
+    }
+
+    private fun restore(state: Bundle) {
+        browse.restoreState(state)
+        val t = runCatching { Tab.valueOf(state.getString(KEY_TAB, Tab.HOME.name)) }.getOrDefault(Tab.HOME)
+        selectTab(if (t == Tab.BROWSE && browse.hasPlace()) Tab.BROWSE else Tab.HOME)
+    }
+
+    private companion object { const val KEY_TAB = "fm.tab" }
+}

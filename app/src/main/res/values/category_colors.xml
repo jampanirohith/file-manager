@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Identity colours of the file categories (Photos, Videos, ...). They colour the small rounded icon tile on Home and in the
+         browser, and nothing else; the interface itself (bars, buttons, switches, links) only ever uses the one green accent.
+         Sampled from the reference Files layout; Downloads and Other are additions in the same saturation. -->
+    <color name="uv_cat_images">#307FF5</color>
+    <color name="uv_cat_videos">#6153E6</color>
+    <color name="uv_cat_audio">#EB8226</color>
+    <color name="uv_cat_documents">#01A1FF</color>
+    <color name="uv_cat_apk">#49BC55</color>
+    <color name="uv_cat_archives">#9B7A5B</color>
+    <color name="uv_cat_downloads">#13B5A6</color>
+    <color name="uv_cat_other">#8E8E93</color>
+    <!-- Folder icon: front panel and back tab, as in the reference layout. Drawn as a folder shape, not as a tile glyph. -->
+    <color name="uv_cat_folder">#76CEF6</color>
+    <color name="uv_cat_folder_back">#59BEEC</color>
+</resources>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Category glyph: solid white, drawn on a coloured rounded tile (see CategoryTile). Tinted at runtime if needed. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="nonZero"
+        android:pathData="M5,5h5.5v5.5H5z M13.5,5H19v5.5h-5.5z M5,13.5h5.5V19H5z M13.5,13.5H19V19h-5.5z" />
+</vector>
