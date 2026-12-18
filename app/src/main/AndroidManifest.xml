@@ -212,6 +212,13 @@
             </intent-filter>
         </service>
 
+        <!-- Pictures of other phones and of Drive, fetched when a viewer opens them (see RemoteContentProvider). -->
+        <provider
+            android:name=".fm.RemoteContentProvider"
+            android:authorities="${applicationId}.remote"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

@@ -63,6 +63,7 @@ class MediaViewerActivity : AppCompatActivity() {
     private var titleView: TextView? = null
     private var artistView: TextView? = null
     private var artView: ImageView? = null
+    private var audioUiShown = true
     private var lastPositionSaveAt = 0L
     private var userSeeking = false
     private val handler = Handler(Looper.getMainLooper())
@@ -123,13 +124,22 @@ class MediaViewerActivity : AppCompatActivity() {
 
     /** Large artwork, left-aligned title, one white play disc. */
     private fun buildAudioUi() {
-        val metrics = resources.displayMetrics
-        val column = minOf(metrics.widthPixels - dp(48), (metrics.heightPixels * 0.42f).toInt(), dp(340)).coerceAtLeast(dp(160))
+        // Sized from this window (floating, split or rotated), not the screen. In a wide, short window the artwork sits beside the
+        // controls instead of above them, so nothing has to scroll.
+        val cfg = resources.configuration
+        val wDp = cfg.screenWidthDp.coerceAtLeast(240)
+        val hDp = cfg.screenHeightDp.coerceAtLeast(240)
+        val landscape = wDp >= 480 && wDp > hDp * 1.1f
+        val artDp = if (landscape) minOf(hDp - 96, (wDp * 0.38f).toInt(), 340).coerceAtLeast(140)
+        else minOf(wDp - 48, (hDp * 0.42f).toInt(), 340).coerceAtLeast(160)
+        val column = dp(artDp)
+        val panelWidth = if (landscape) dp(minOf(wDp - artDp - 96, 440).coerceAtLeast(240)) else column
         val outer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(24), dp(16), dp(24), dp(24))
         }
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         artView = ImageView(this).apply {
             background = ViewerUi.glassBackground(this@MediaViewerActivity, 28, raised = true)
@@ -144,28 +154,28 @@ class MediaViewerActivity : AppCompatActivity() {
         titleView = TextView(this).apply {
             text = fileName
             textSize = 22f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = com.filemanager.app.UvFont.medium
             setTextColor(ViewerUtils.FOREGROUND)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
-        outer.addView(titleView, LinearLayout.LayoutParams(column, -2).apply { topMargin = dp(24) })
+        panel.addView(titleView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = if (landscape) 0 else dp(24) })
         artistView = TextView(this).apply {
             textSize = 15f
             setTextColor(ViewerUtils.SECONDARY)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        outer.addView(artistView, LinearLayout.LayoutParams(column, -2).apply { topMargin = dp(2) })
+        panel.addView(artistView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
 
         seekBar = SeekBar(this).apply { ViewerUi.styleSeekBar(this); contentDescription = "Seek" }
-        outer.addView(seekBar, LinearLayout.LayoutParams(column, dp(44)).apply { topMargin = dp(16) })
+        panel.addView(seekBar, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(16) })
         val info = LinearLayout(this).apply { setPadding(dp(16), 0, dp(16), 0) }
         positionLabel = label("0:00")
         durationLabel = label("0:00").apply { gravity = Gravity.END }
         info.addView(positionLabel, LinearLayout.LayoutParams(0, -2, 1f))
         info.addView(durationLabel, LinearLayout.LayoutParams(0, -2, 1f))
-        outer.addView(info, LinearLayout.LayoutParams(column, -2))
+        panel.addView(info, LinearLayout.LayoutParams(-1, -2))
 
         val controls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         shuffleButton = ViewerUi.iconButton(this, R.drawable.ic_shuffle, "Shuffle", 48, 24, ViewerUtils.SECONDARY) {
@@ -183,7 +193,8 @@ class MediaViewerActivity : AppCompatActivity() {
         addFlexibleSpacer(controls)
         repeatButton = ViewerUi.iconButton(this, R.drawable.ic_repeat, "Repeat", 48, 24, ViewerUtils.SECONDARY) { cycleRepeatMode() }
         controls.addView(repeatButton)
-        outer.addView(controls, LinearLayout.LayoutParams(column, -2).apply { topMargin = dp(8) })
+        panel.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        outer.addView(panel, LinearLayout.LayoutParams(panelWidth, -2).apply { if (landscape) marginStart = dp(32) })
 
         seekBar?.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -249,6 +260,7 @@ class MediaViewerActivity : AppCompatActivity() {
                 updateModeButtons()
                 updatePlayButton()
             } catch (e: Exception) {
+                audioUiShown = false
                 content.removeAllViews()
                 content.addView(
                     ViewerUi.errorScreen(this, "Couldn't start the music player. Close this screen and open the file again.") {
@@ -424,6 +436,18 @@ class MediaViewerActivity : AppCompatActivity() {
     override fun onStop() {
         persistPlaybackPosition(force = true)
         super.onStop()
+    }
+
+    /** The window changed shape (rotation, floating or split window): lay the player out again for the new size. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!::content.isInitialized || !audioUiShown) return
+        content.removeAllViews()
+        buildAudioUi()
+        updateMetadata()
+        updateProgress()
+        updatePlayButton()
+        updateModeButtons()
     }
 
     override fun onDestroy() {

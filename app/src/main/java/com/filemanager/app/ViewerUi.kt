@@ -298,7 +298,7 @@ object ViewerUi {
     }
 
     /** Opens the shared overflow menu under [anchor], for screens whose own button is not a toolbar item. */
-    fun showMenu(context: Context, anchor: View, actions: List<MenuAction>) = showMoreMenu(context, anchor, actions)
+    fun showMenu(context: Context, anchor: View, actions: List<MenuAction>, clear: View? = null) = showMoreMenu(context, anchor, actions, clear)
 
     fun addAction(toolbar: Toolbar, title: String, @DrawableRes iconRes: Int, action: () -> Unit) {
         val item = toolbar.menu.add(title)
@@ -315,7 +315,7 @@ object ViewerUi {
      * for real (never estimated), it is kept inside the actual window after insets (split screen, floating window,
      * landscape phone) and it flips above the anchor or scrolls when there is not enough room.
      */
-    private fun showMoreMenu(context: Context, anchor: View, all: List<MenuAction>) {
+    private fun showMoreMenu(context: Context, anchor: View, all: List<MenuAction>, clear: View? = null) {
         (context as? Activity)?.let { UvTheme.refresh(it) }
         val p = UvPalette.from(context)
         val groups = ArrayList<List<MenuAction>>()
@@ -424,19 +424,41 @@ object ViewerUi {
             View.MeasureSpec.makeMeasureSpec(popupW, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
-        // The card starts under the whole toolbar (not just under the button), so it never covers the icons beside the button.
+        // A button in a toolbar opens the card *below* the toolbar (never over the icons beside the button). A button at the bottom of the
+        // screen (the More button of the selection bar) opens it *above* the bar, so the card is not pushed off the screen or over the
+        // gesture area. Which of the two is decided by where the button is, not by who asked.
         var barBottom = anchorLoc[1] + anchor.height
+        var inToolbar = false
         var up: android.view.ViewParent? = anchor.parent
         while (up != null) {
             if (up is Toolbar) {
                 val barLoc = IntArray(2)
                 up.getLocationOnScreen(barLoc)
                 barBottom = maxOf(barBottom, barLoc[1] + up.height)
+                inToolbar = true
                 break
             }
             up = up.parent
         }
-        val placed = MenuPlacement.place(
+        val above = !inToolbar && (anchorLoc[1] + anchor.height / 2) > (visible.top + visible.bottom) / 2
+        val anchorRight = anchorLoc[0] + anchor.width
+        // The card's right edge lines up with the button's, but is never closer to the screen edge than the margin.
+        val cardRight = minOf(anchorRight - dp(context, 4), visible.right - margin)
+        val xOffset = cardRight - anchorRight + shadowPad
+        val placed = if (above) {
+            val clearLoc = IntArray(2)
+            (clear ?: anchor).getLocationOnScreen(clearLoc)
+            MenuPlacement.placeAbove(
+                anchorBottom = anchorLoc[1] + anchor.height,
+                clearTop = clearLoc[1],
+                visibleTop = visible.top,
+                measuredHeight = host.measuredHeight,
+                bottomPad = shadowPad * 3 / 2,
+                gap = dp(context, 6),
+                margin = margin,
+                minHeight = dp(context, 160)
+            )
+        } else MenuPlacement.place(
             anchorBottom = anchorLoc[1] + anchor.height,
             barBottom = barBottom,
             visibleBottom = visible.bottom,
@@ -453,9 +475,8 @@ object ViewerUi {
         host.scaleX = 0.96f
         host.scaleY = 0.96f
         host.pivotX = popupW.toFloat() - shadowPad
-        host.pivotY = 0f
-        // Right edges line up (the card sits 8 dp from the screen edge) and the card starts a few dp under the button.
-        popup.showAsDropDown(anchor, shadowPad - dp(context, 4), placed.yOffsetFromAnchorBottom, Gravity.END)
+        host.pivotY = if (above) placed.popupHeight.toFloat() else 0f
+        popup.showAsDropDown(anchor, xOffset, placed.yOffsetFromAnchorBottom, Gravity.END)
         // Grows out of the three-dot button it came from: quick, with a soft landing.
         host.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(120)
             .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)).start()
@@ -505,7 +526,8 @@ object ViewerUi {
             row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(ImageView(activity).apply {
                 setImageDrawable(icon(activity, R.drawable.ic_check, p.accent))
-                visibility = if (chosen) View.VISIBLE else View.INVISIBLE
+                // A list that is only a menu of actions (nothing selected) has no tick column, so the rows don't end in empty space.
+                visibility = if (chosen) View.VISIBLE else if (selected >= 0) View.INVISIBLE else View.GONE
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(dp(activity, 22), dp(activity, 22)).apply { marginStart = dp(activity, 12) })
             column.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -679,7 +701,7 @@ object ViewerUi {
             text = label
             setAllCaps(false)
             textSize = 15f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = com.filemanager.app.UvFont.medium
             stateListAnimator = null
             minHeight = 0
             minimumHeight = 0
@@ -698,7 +720,7 @@ object ViewerUi {
             text = label
             textSize = 13f
             gravity = Gravity.CENTER
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = com.filemanager.app.UvFont.medium
             setTextColor(p.foreground)
             background = ripple(context, pillBackground(context, false), 100, p.ripple)
             setPadding(dp(context, 14), dp(context, 7), dp(context, 14), dp(context, 7))
@@ -787,7 +809,7 @@ object ViewerUi {
             text = label
             textSize = 14f
             gravity = Gravity.CENTER
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = com.filemanager.app.UvFont.medium
             setTextColor(p.link)
             minHeight = dp(context, 48)
             minimumHeight = dp(context, 48)
@@ -829,7 +851,7 @@ object ViewerUi {
             text = title
             textSize = 20f
             gravity = Gravity.CENTER
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = com.filemanager.app.UvFont.medium
             setTextColor(p.foreground)
             ViewCompat.setAccessibilityHeading(this, true)
         }, LinearLayout.LayoutParams(buttonWidth, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -869,6 +891,15 @@ object ViewerUi {
             background = appBackground(context)
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            // The text and buttons are as wide as the window allows (not the screen), so a floating or split window never clips them.
+            addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+                val width = minOf(dp(context, 360), right - left - dp(context, 48)).coerceAtLeast(dp(context, 160))
+                for (i in 0 until column.childCount) {
+                    val child = column.getChildAt(i)
+                    val lp = child.layoutParams as? LinearLayout.LayoutParams ?: continue
+                    if (lp.width > 0 && lp.width != width && lp.width != dp(context, 64)) { lp.width = width; child.layoutParams = lp }
+                }
+            }
         }
     }
 }

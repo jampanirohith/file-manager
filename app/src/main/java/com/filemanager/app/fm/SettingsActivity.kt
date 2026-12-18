@@ -61,7 +61,7 @@ class SettingsActivity : AppCompatActivity() {
             setPadding(dp(4), 0, dp(4), 0)
             addView(back)
             addView(TextView(this@SettingsActivity).apply {
-                text = "Settings"; textSize = 22f; setTextColor(p.foreground); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                text = "Settings"; textSize = 22f; setTextColor(p.foreground); typeface = com.filemanager.app.UvFont.medium
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
         }
         column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(24)) }
@@ -119,6 +119,7 @@ class SettingsActivity : AppCompatActivity() {
         section("Sync") {
             switchRow("Use mobile data for Google Drive", "Off: Drive files are uploaded and downloaded only on Wi-Fi. Phone-to-phone sync always needs a shared Wi-Fi.", s.syncOnMobileData) { s.syncOnMobileData = it }
         }
+        offlineSection()
         section("Storage") {
             val detail = choiceRowView("Clear temporary files", "Calculating…") {
                 io.execute {
@@ -132,12 +133,13 @@ class SettingsActivity : AppCompatActivity() {
             val saved = choiceRowView("Clear saved folder views", "Calculating…") {
                 io.execute {
                     runCatching { services.listings.clear() }
+                    runCatching { services.categoryIndex.clear() }
                     services.main.post { if (!isFinishing) build() }
                 }
             }
             io.execute {
                 val temp = OpenCache.size(applicationContext) + sizeOf(ShareCache.root(applicationContext)) + runCatching { services.thumbs.diskSize() }.getOrDefault(0L)
-                val views = runCatching { services.listings.size() }.getOrDefault(0L)
+                val views = runCatching { services.listings.size() + services.categoryIndex.size() }.getOrDefault(0L)
                 services.main.post {
                     if (isFinishing) return@post
                     detail.text = if (temp <= 0) "Nothing to clear" else PathUtil.formatSize(temp) + " of copies and thumbnails"
@@ -149,7 +151,49 @@ class SettingsActivity : AppCompatActivity() {
             val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty()
             choiceRow("File Manager", "Version $version") { }
             choiceRow("Diagnostics", "Why Drive or paired devices don't work: the details, to copy or share") { FmDialogs.report(this@SettingsActivity, "Diagnostics", DiagReport.build(this@SettingsActivity, services)) }
+            choiceRow("Open-source licences", "The libraries and the typeface this app is built with") {
+                val text = try { resources.openRawResource(R.raw.notices).bufferedReader().use { it.readText() } } catch (_: Exception) { "The licence text could not be read." }
+                FmDialogs.report(this@SettingsActivity, "Open-source licences", text)
+            }
             note("A file manager and viewer. Every viewer works offline; files stay on your devices unless you add a cloud account or a paired phone yourself.")
+        }
+    }
+
+    // ---- Saved offline ---------------------------------------------------------------------------------------
+
+    /** What the person kept on this phone from other devices and Google Drive: what it is, how big, and how to remove it. */
+    private fun offlineSection() {
+        section("Saved offline") {
+            val store = services.offline
+            val marks = store.marks()
+            val list = choiceRowView("Saved offline", if (marks.isEmpty()) "Nothing yet" else "${marks.size} ${if (marks.size == 1) "item" else "items"} · calculating…") {
+                if (marks.isEmpty()) return@choiceRowView
+                val options = marks.map { m ->
+                    val where = services.registry.get(m.storageId)?.label ?: "A removed storage"
+                    ViewerUi.ChoiceOption(m.name, if (m.isDirectory) R.drawable.ic_folder else R.drawable.ic_file, where)
+                }
+                ViewerUi.showChoiceDialog(this@SettingsActivity, "Saved offline", options, -1) { i ->
+                    val m = marks.getOrNull(i) ?: return@showChoiceDialog
+                    FmDialogs.confirm(this@SettingsActivity, "Remove the offline copy?", "\"${m.name}\" will no longer open without a connection. The original is not touched.", "Remove") {
+                        io.execute {
+                            store.forget(m.storageId, com.filemanager.app.storage.StorageItem(m.storageId, m.itemId, null, m.name, m.isDirectory))
+                            services.main.post { if (!isFinishing) build() }
+                        }
+                    }
+                }
+            }
+            if (marks.isNotEmpty()) {
+                io.execute {
+                    val bytes = runCatching { store.size() }.getOrDefault(0L)
+                    services.main.post { if (!isFinishing) list.text = marks.size.toString() + (if (marks.size == 1) " item" else " items") + " · " + PathUtil.formatSize(bytes) + " on this phone" }
+                }
+                choiceRow("Remove all offline copies", "Frees the space; the originals are not touched") {
+                    FmDialogs.confirm(this@SettingsActivity, "Remove every offline copy?", "Files saved from other devices and Google Drive will need a connection to open again.", "Remove all") {
+                        io.execute { store.clear(); services.main.post { if (!isFinishing) build() } }
+                    }
+                }
+            }
+            note("Use Save offline in the three-dot menu of a folder or file on another device or in Google Drive. Saved folders open and can be browsed with no connection.")
         }
     }
 
@@ -213,9 +257,8 @@ class SettingsActivity : AppCompatActivity() {
         section("Google Drive") {
             val emails = services.drive.emails()
             for (e in emails) choiceRow(e, "Signed in · tap to remove") { DeviceDialogs.manageDrive(this, services, e) { build() } }
-            choiceRow("Add Google account", "Browse, upload and keep Drive files offline") { startActivity(Intent(this, DriveSignInActivity::class.java)) }
-            choiceRow("Drive sign-in help", "The package name and key Google needs before it allows Drive") { DriveHelp.show(this) }
-            note("Sign-in is Google's own screen, so this app never sees your password. Files you keep offline are the only Drive data stored on this phone.")
+            choiceRow(if (emails.isEmpty()) "Add Google account" else "Add another Google account", "Browse, upload and save Drive files offline") { startActivity(Intent(this, DriveSignInActivity::class.java)) }
+            note("Sign-in is Google's own screen, so this app never sees your password. Drive files you open are kept on this phone for up to 14 days; files you save offline stay until you remove them.")
         }
     }
 
@@ -232,7 +275,7 @@ class SettingsActivity : AppCompatActivity() {
         val p = UvPalette.from(this)
         group = null
         column.addView(TextView(this).apply {
-            text = title; textSize = 13f; setTextColor(p.accent); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            text = title; textSize = 13f; setTextColor(p.accent); typeface = com.filemanager.app.UvFont.medium
             setPadding(dp(8), dp(20), 0, dp(8))
             androidx.core.view.ViewCompat.setAccessibilityHeading(this, true)
         })

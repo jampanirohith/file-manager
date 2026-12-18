@@ -171,7 +171,7 @@ internal class VideoChrome(
         textSize = 13f
         this.gravity = gravity
         setTextColor(UvPalette.from(context).foreground)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = com.filemanager.app.UvFont.medium
         setPadding(dp(8), 0, dp(8), 0)
     }
 }

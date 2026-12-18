@@ -70,10 +70,13 @@ class DriveAccounts(
 
     fun provider(email: String): DriveProvider? = providers[email]
 
+    /** True when [email] is already added (an address is the same whatever its capital letters). */
+    fun has(email: String): Boolean = emails().any { it.equals(email.trim(), ignoreCase = true) }
+
     fun add(email: String) {
         val clean = email.trim()
-        if (!clean.contains('@')) return
-        prefs.putString(KEY, (emails() + clean).distinct().joinToString("\n"))
+        if (!clean.contains('@') || has(clean)) return
+        prefs.putString(KEY, (emails() + clean).joinToString("\n"))
         register(clean)
     }
 
@@ -114,7 +117,7 @@ class DriveAccounts(
         fun explainCode(code: Int?, text: String): String = when {
             isUnregistered(code, text) ->
                 "Google Drive isn't set up for this build yet: Google doesn't know this app's package name and signing key, so it refuses every sign-in. " +
-                    "Open Drive sign-in help for the exact values to register once in Google Cloud. (code ${code ?: 10})"
+                    "The developer registers an OAuth client for this package name and key once in Google Cloud Console (the README explains how; Settings, About, Diagnostics lists both values). (code ${code ?: 10})"
             code == 7 || text.trimStart().startsWith("7:") || "NETWORK" in text.uppercase() -> "Couldn't reach Google. Check the connection and try again. (code 7)"
             code == 16 || code == 12501 || text.trimStart().startsWith("16:") || "CANCELED" in text.uppercase() -> "Sign-in was cancelled"
             code == 17 || text.trimStart().startsWith("17:") -> "Google Play services couldn't connect. Update Google Play services and try again. (code 17)"
@@ -145,24 +148,40 @@ object DriveSignIn {
     private val worker = java.util.concurrent.Executors.newSingleThreadExecutor(com.filemanager.app.fm.SafeThreads.factory("uv-drive-signin"))
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
-    fun begin(activity: Activity, launch: (android.content.IntentSender) -> Unit, onAccount: (String) -> Unit, onError: (String) -> Unit) {
+    /**
+     * Google's own account chooser, always shown. Without it Google silently answers with the account that was approved before, so a second
+     * account could never be added. The chooser lists every Google account on the phone and has "Add another account" at the end.
+     */
+    fun chooserIntent(): android.content.Intent = com.google.android.gms.common.AccountPicker.newChooseAccountIntent(
+        com.google.android.gms.common.AccountPicker.AccountChooserOptions.Builder()
+            .setAllowableAccountsTypes(listOf("com.google"))
+            .setAlwaysShowAccountPicker(true)
+            .setTitleOverrideText("Choose a Google account for Drive")
+            .build()
+    )
+
+    /** The address the chooser returned, or null when it was closed without a choice. */
+    fun accountFrom(data: android.content.Intent?): String? = data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)?.trim()?.takeIf { it.contains('@') }
+
+    /** Starts the approval for [account] (the one the person chose), or for whatever Google offers when [account] is null. */
+    fun begin(activity: Activity, account: String?, launch: (android.content.IntentSender) -> Unit, onAccount: (String) -> Unit, onError: (String) -> Unit) {
         Diag.log("drive", "sign-in: asking Google for access")
         try {
-            Identity.getAuthorizationClient(activity).authorize(DriveAccounts.request())
+            Identity.getAuthorizationClient(activity).authorize(DriveAccounts.request(account?.let { Account(it, "com.google") }))
                 .addOnSuccessListener { result ->
                     val pending = result.pendingIntent
                     if (result.hasResolution() && pending != null) { Diag.log("drive", "sign-in: Google wants the person to approve"); launch(pending.intentSender) }
-                    else { Diag.log("drive", "sign-in: access was already granted"); identify(result, onAccount, onError) }
+                    else { Diag.log("drive", "sign-in: access was already granted"); identify(result, account, onAccount, onError) }
                 }
                 .addOnFailureListener { fail(it, onError) }
         } catch (e: Exception) { fail(e, onError) }
     }
 
-    fun finish(activity: Activity, data: android.content.Intent?, onAccount: (String) -> Unit, onError: (String) -> Unit) {
+    fun finish(activity: Activity, data: android.content.Intent?, account: String?, onAccount: (String) -> Unit, onError: (String) -> Unit) {
         try {
             val result = Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data)
             Diag.log("drive", "sign-in: the person answered Google's screen")
-            identify(result, onAccount, onError)
+            identify(result, account, onAccount, onError)
         } catch (e: Exception) { fail(e, onError) }
     }
 
@@ -173,7 +192,9 @@ object DriveSignIn {
     }
 
     /** Finds out which account was approved. Network work happens off the main thread; the answer is delivered on it. */
-    private fun identify(result: AuthorizationResult, onAccount: (String) -> Unit, onError: (String) -> Unit) {
+    private fun identify(result: AuthorizationResult, chosen: String?, onAccount: (String) -> Unit, onError: (String) -> Unit) {
+        // The person chose the account in the chooser: that is the account (no need to ask Drive who it is).
+        if (chosen != null) { Diag.log("drive", "sign-in: account chosen by the person"); onAccount(chosen); return }
         DriveAccounts.emailOf(result)?.let { Diag.log("drive", "sign-in: account named by Google"); onAccount(it); return }
         val token = result.accessToken
         if (token == null) { Diag.log("drive", "sign-in: Google gave no access token"); onError("Google didn't give access to Drive. Try again."); return }

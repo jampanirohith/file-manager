@@ -997,7 +997,7 @@ class PdfDocView(context: Context) : View(context) {
     private val indicatorPaint = Paint().apply { isAntiAlias = true }
     private val indicatorTextPaint = Paint().apply {
         isAntiAlias = true
-        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        typeface = com.filemanager.app.UvFont.medium
         textAlign = Paint.Align.CENTER
     }
     private val indicatorRect = RectF()

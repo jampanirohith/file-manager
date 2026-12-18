@@ -58,7 +58,8 @@ class DriveProvider(
 ) : StorageProvider {
 
     override val id: String = idFor(account)
-    override val label: String = "Google Drive · $account"
+    /** The account's address: with several Google accounts added, that is what tells the storages apart ("Google Drive" is the kind, shown under it). */
+    override val label: String = account
     override val kind = LocationKind.DRIVE
     override val rootId: String = ROOT
 

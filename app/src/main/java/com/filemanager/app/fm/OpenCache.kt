@@ -19,6 +19,9 @@ object OpenCache {
     private const val MAX_AGE_MS = 14L * 24 * 60 * 60 * 1000
     private const val MAX_BYTES = 2L * 1024 * 1024 * 1024
 
+    /** One lock per file, so two viewers asking for the same picture at once fetch it once (the second waits and then finds the copy). */
+    private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
     private fun dirFor(context: Context, storageId: String, itemId: String): File {
         val digest = MessageDigest.getInstance("SHA-256").digest("$storageId\n$itemId".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
         return File(File(context.cacheDir, DIR), digest)
@@ -27,6 +30,8 @@ object OpenCache {
     /** The copy of [item] made earlier, if it is still here and complete. Never touches the network; the source's date is not compared. */
     fun cachedCopy(context: Context, storageId: String, item: StorageItem): File? {
         if (item.isDirectory) return null
+        // A file the person saved offline counts first: it is never removed by the clean-up below.
+        AppServices.get(context).offline.fileFor(storageId, item.itemId)?.let { return it }
         val f = File(dirFor(context, storageId, item.itemId), item.name)
         return f.takeIf { it.isFile && (item.size < 0 || it.length() == item.size) }
     }
@@ -34,33 +39,41 @@ object OpenCache {
     /** Returns a readable local file for [item], copying it first when needed. Blocking; call off the main thread. */
     fun materialize(context: Context, provider: StorageProvider, item: StorageItem, cancel: CancelToken, progress: (Long) -> Unit = {}): File {
         if (item.isDirectory) throw StorageException(StorageException.Kind.INVALID, "That is a folder")
+        val offline = AppServices.get(context).offline
+        offline.currentFor(provider.id, item)?.let { return it }
         val dir = dirFor(context, provider.id, item.itemId)
         val target = File(dir, item.name)
-        if (target.isFile && item.size >= 0 && target.length() == item.size && (item.modifiedAt <= 0 || target.lastModified() >= item.modifiedAt)) return target
-        dir.mkdirs()
-        val partial = File(dir, item.name + ".part")
-        try {
-            provider.openRead(item.itemId).use { input ->
-                partial.outputStream().use { out ->
-                    val buf = ByteArray(256 * 1024)
-                    var total = 0L
-                    while (true) {
-                        cancel.check()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        total += n
-                        progress(total)
+        synchronized(locks.getOrPut(target.path) { Any() }) {
+            if (target.isFile && item.size >= 0 && target.length() == item.size && (item.modifiedAt <= 0 || target.lastModified() >= item.modifiedAt)) return target
+            dir.mkdirs()
+            val partial = File(dir, item.name + ".part")
+            try {
+                provider.openRead(item.itemId).use { input ->
+                    partial.outputStream().use { out ->
+                        val buf = ByteArray(256 * 1024)
+                        var total = 0L
+                        while (true) {
+                            cancel.check()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            total += n
+                            progress(total)
+                        }
                     }
                 }
+                if (target.exists()) target.delete()
+                if (!partial.renameTo(target)) throw StorageException(StorageException.Kind.IO, "Couldn't save a local copy")
+                if (item.modifiedAt > 0) target.setLastModified(item.modifiedAt)
+                return target
+            } catch (e: Throwable) {
+                partial.delete()
+                // The source cannot be reached but a copy was saved offline (maybe of an older version): that is what opens.
+                if (e is StorageException && (e.kind == StorageException.Kind.OFFLINE || e.kind == StorageException.Kind.IO || e.kind == StorageException.Kind.DENIED)) {
+                    offline.fileFor(provider.id, item.itemId)?.let { return it }
+                }
+                throw e
             }
-            if (target.exists()) target.delete()
-            if (!partial.renameTo(target)) throw StorageException(StorageException.Kind.IO, "Couldn't save a local copy")
-            if (item.modifiedAt > 0) target.setLastModified(item.modifiedAt)
-            return target
-        } catch (e: Throwable) {
-            partial.delete()
-            throw e
         }
     }
 

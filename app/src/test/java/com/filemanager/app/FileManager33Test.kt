@@ -1,6 +1,5 @@
 package com.filemanager.app
 
-import com.filemanager.app.fm.DriveHelp
 import com.filemanager.app.hub.DriveAccounts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,11 +30,6 @@ class FileManager33Test {
         assertFalse(DriveAccounts.needsSetup(DriveAccounts.explainCode(7, "")))
         assertFalse(DriveAccounts.needsSetup(DriveAccounts.explainCode(16, "")))
         assertFalse(DriveAccounts.needsSetup(DriveAccounts.explainCode(17, "")))
-    }
-
-    @Test fun theHelpNamesBothGoogleMessages() {
-        val text = DriveHelp.text("com.filemanager.app", listOf("AA:BB"))
-        assertTrue(text.contains("UNREGISTERED_ON_API_CONSOLE")); assertTrue(text.contains("DEVELOPER_ERROR")); assertTrue(text.contains("AA:BB"))
     }
 
     // ---- Leftover files of older versions -----------------------------------------------------------------
@@ -95,7 +89,9 @@ class FileManager33Test {
     @Test fun homeUsesOneGridAndNoEmptyHalfSlot() {
         val home = source("fm/HomeScreen.kt")
         assertFalse("no empty place is left beside a lone card", home.contains("private fun slot("))
-        for (c in listOf("GUTTER = 16", "GAP = 8", "RADIUS = 16", "CARD_HEIGHT = 100", "TILE_HEIGHT = 84", "HOME_MAX_DP = 600")) assertTrue(c, home.contains("const val $c"))
+        for (c in listOf("GUTTER = 16", "GAP = 8", "RADIUS = 16", "CARD_HEIGHT = 100", "TILE_HEIGHT = 84")) assertTrue(c, home.contains("const val $c"))
+        // The width cap became three window sizes in 3.6 (a phone, a tablet, a wide window) instead of one fixed column.
+        assertTrue(home.contains("COMPACT(10_000, 3, 1)") && home.contains("MEDIUM(820, 6, 2)") && home.contains("EXPANDED(1180, 3, 1)"))
         assertFalse("no corner radius other than the shared one", Regex("ViewerUi\\.glass\\(activity, (?!RADIUS)\\d+,").containsMatchIn(home))
         assertFalse("no hard-coded tile or card height", home.contains("dp(108)") || home.contains("dp(136)"))
     }

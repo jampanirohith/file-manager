@@ -17,7 +17,7 @@ class HintPill(private val host: FrameLayout, private val bottomMarginDp: Int = 
         textSize = 14f
         gravity = Gravity.CENTER
         setTextColor(UvPalette.from(ctx).foreground)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = com.filemanager.app.UvFont.medium
         background = ViewerUi.overlayBackground(ctx, 22)
         setPadding(ViewerUtils.dp(ctx, 18), ViewerUtils.dp(ctx, 9), ViewerUtils.dp(ctx, 18), ViewerUtils.dp(ctx, 9))
         visibility = View.GONE

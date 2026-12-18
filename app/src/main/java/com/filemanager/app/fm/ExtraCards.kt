@@ -30,7 +30,7 @@ class ExtraCards(
     }
 
     // Google account sizes start from the last ones seen, so a card shows its numbers the moment Home opens and corrects them later.
-    private val drive = HashMap<String, StorageInfo?>().apply { for (e in services.drive.emails()) services.spaceCache.get("drive:$e")?.let { put(e, it) } }
+    private val drive = HashMap<String, StorageInfo?>().apply { for (e in services.drive.emails()) services.spaceCache.get(com.filemanager.app.drive.DriveProvider.idFor(e))?.let { put(e, it) } }
     @Volatile private var commonBytes = -1L
     @Volatile private var commonAt = 0L
     @Volatile private var driveAt = 0L
@@ -63,7 +63,7 @@ class ExtraCards(
                     } catch (x: Exception) { Diag.log("drive", "could not read the storage size of an account: ${x.message ?: x.javaClass.simpleName}", x); null }
                     // A failed read keeps the last size that was known instead of replacing it with nothing.
                     synchronized(drive) { if (info != null || !drive.containsKey(e)) drive[e] = info }
-                    if (info != null && info.total > 0) services.spaceCache.put("drive:$e", info)
+                    if (info != null && info.total > 0) services.spaceCache.put(com.filemanager.app.drive.DriveProvider.idFor(e), info)
                 }
                 services.main.post { if (!activity.isFinishing) onChange() }
             } } catch (_: java.util.concurrent.RejectedExecutionException) { /* the screen is gone */ }
@@ -120,17 +120,18 @@ class ExtraCards(
             }
         }
 
-        // Google Drive
-        val emails = services.drive.emails()
-        for (e in emails) {
+        // Google Drive: one card per account, named by its address, so several accounts can be told apart at a glance.
+        for (e in services.drive.emails()) {
+            val id = com.filemanager.app.drive.DriveProvider.idFor(e)
             val info = synchronized(drive) { drive[e] }
-            val label = if (emails.size == 1) "Google Drive" else e
+            val known = synchronized(drive) { drive.containsKey(e) }
+            val manage = { DeviceDialogs.manageDrive(activity, services, e) { refresh(true) } }
             out += if (info != null && info.total > 0) HomeCardModel(
-                "drive:$e", label, R.drawable.ic_cloud, PathUtil.formatCapacity(info.used), "| " + PathUtil.formatCapacity(info.total), info.usedFraction,
-                onClick = { actions.openLocation("drive:$e") }, onLongClick = { DeviceDialogs.manageDrive(activity, services, e) { refresh(true) } }
+                id, e, R.drawable.ic_cloud, PathUtil.formatCapacity(info.used), "| " + PathUtil.formatCapacity(info.total), info.usedFraction,
+                status = "Google Drive", onClick = { actions.openLocation(id) }, onLongClick = manage
             ) else HomeCardModel(
-                "drive:$e", label, R.drawable.ic_cloud, if (info == null && synchronized(drive) { drive.containsKey(e) }) "Open" else "…", status = e,
-                onClick = { actions.openLocation("drive:$e") }, onLongClick = { DeviceDialogs.manageDrive(activity, services, e) { refresh(true) } }
+                id, e, R.drawable.ic_cloud, if (info == null && known) "Open" else "…", status = "Google Drive",
+                onClick = { actions.openLocation(id) }, onLongClick = manage
             )
         }
 

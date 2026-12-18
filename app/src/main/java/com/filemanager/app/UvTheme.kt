@@ -163,6 +163,7 @@ class UvApp : Application() {
     override fun onCreate() {
         super.onCreate()
         UvTheme.install(this)
+        UvFont.install(this)
         watchMainThread()
         ViewerStateStore.init(this)
         if (UvTheme.looksStale(this)) com.filemanager.app.hub.Diag.log("theme", "the colours in use are not this version's: old files in res/values-night are overriding them")

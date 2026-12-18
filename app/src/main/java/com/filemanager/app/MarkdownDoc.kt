@@ -320,7 +320,7 @@ class MarkdownDocView(context: Context, document: MarkdownDocument, private var 
         val grid = TableLayout(context)
         grid.setBackgroundColor((palette.tertiary and 0x00FFFFFF) or 0x55000000)
         grid.setPadding(dp(1), dp(1), 0, 0)
-        val maxCell = (resources.displayMetrics.widthPixels * 0.62f).toInt().coerceIn(dp(140), dp(320))
+        val maxCell = (resources.configuration.screenWidthDp * resources.displayMetrics.density * 0.62f).toInt().coerceIn(dp(140), dp(320))
         fun cell(content: List<Inline>, align: Align, header: Boolean): TextView {
             val tv = textView(TABLE_SCALE)
             val sb = inlines(content)

@@ -5,7 +5,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
-enum class TransferKind { COPY, MOVE, DELETE }
+/** OFFLINE_SAVE keeps a copy of a remote file or folder on this phone ([TransferRequest.offline]); OFFLINE_REMOVE deletes that copy again. */
+enum class TransferKind { COPY, MOVE, DELETE, OFFLINE_SAVE, OFFLINE_REMOVE }
 enum class TransferState { QUEUED, RUNNING, DONE, FAILED, CANCELLED }
 
 /** What a job should do, kept so that a failed job can be retried with exactly the same input. */
@@ -15,7 +16,9 @@ class TransferRequest(
     val items: List<StorageItem>,
     val destination: StorageProvider? = null,
     val destinationParentId: String? = null,
-    val policy: ConflictPolicy = ConflictPolicy.KEEP_BOTH
+    val policy: ConflictPolicy = ConflictPolicy.KEEP_BOTH,
+    /** The store that receives the copies (OFFLINE_SAVE) or loses them (OFFLINE_REMOVE). */
+    val offline: OfflineStore? = null
 )
 
 /** A read-only snapshot of one job, safe to hand to the UI thread. */
@@ -105,7 +108,16 @@ class TransferManager(
         val req = job.request
         try {
             var sizes: List<Long> = emptyList()
-            if (req.kind != TransferKind.DELETE) {
+            var plans: List<OfflineStore.Plan> = emptyList()
+            val store = req.offline
+            if (req.kind == TransferKind.OFFLINE_SAVE) {
+                // Listing everything first gives an honest total (and keeps the folder listings for browsing without a connection).
+                val st = requireNotNull(store)
+                plans = req.items.map { st.plan(req.source, it, job.cancel) }
+                sizes = plans.map { it.bytes }
+                job.totalBytes = sizes.sum()
+                if (job.totalBytes > st.freeBytes()) throw StorageException(StorageException.Kind.NO_SPACE, "Not enough free space on this phone for ${com.filemanager.app.storage.PathUtil.formatSize(job.totalBytes)}")
+            } else if (req.kind == TransferKind.COPY || req.kind == TransferKind.MOVE) {
                 val dst = requireNotNull(req.destination); requireNotNull(req.destinationParentId)
                 sizes = req.items.map { FileOps.sizeOf(req.source, it, job.cancel) }
                 job.totalBytes = sizes.sum()
@@ -125,6 +137,8 @@ class TransferManager(
                         TransferKind.COPY -> FileOps.copy(req.source, item, req.destination!!, req.destinationParentId!!, req.policy, job.cancel, tick)
                         TransferKind.MOVE -> FileOps.move(req.source, item, req.destination!!, req.destinationParentId!!, req.policy, job.cancel, tick)
                         TransferKind.DELETE -> FileOps.delete(req.source, item)
+                        TransferKind.OFFLINE_SAVE -> { requireNotNull(store).download(req.source, plans[index], job.cancel, tick); store.addMark(item) }
+                        TransferKind.OFFLINE_REMOVE -> requireNotNull(store).forget(req.source.id, item)
                     }
                     if (sizes.isNotEmpty()) { base += sizes[index]; job.doneBytes = base }
                     job.itemsDone++
@@ -154,12 +168,37 @@ class TransferManager(
 object TransferText {
     private fun noun(count: Int) = if (count == 1) "1 item" else "$count items"
 
-    private fun base(kind: TransferKind) = when (kind) { TransferKind.COPY -> "copy"; TransferKind.MOVE -> "move"; TransferKind.DELETE -> "delete" }
-    private fun ing(kind: TransferKind) = when (kind) { TransferKind.COPY -> "Copying"; TransferKind.MOVE -> "Moving"; TransferKind.DELETE -> "Deleting" }
-    private fun done(kind: TransferKind) = when (kind) { TransferKind.COPY -> "copied"; TransferKind.MOVE -> "moved"; TransferKind.DELETE -> "deleted" }
+    private fun base(kind: TransferKind) = when (kind) {
+        TransferKind.COPY -> "copy"; TransferKind.MOVE -> "move"; TransferKind.DELETE -> "delete"
+        TransferKind.OFFLINE_SAVE -> "save offline"; TransferKind.OFFLINE_REMOVE -> "remove offline copy of"
+    }
+    private fun ing(kind: TransferKind) = when (kind) {
+        TransferKind.COPY -> "Copying"; TransferKind.MOVE -> "Moving"; TransferKind.DELETE -> "Deleting"
+        TransferKind.OFFLINE_SAVE -> "Saving"; TransferKind.OFFLINE_REMOVE -> "Removing the offline copy of"
+    }
+    private fun done(kind: TransferKind) = when (kind) {
+        TransferKind.COPY -> "copied"; TransferKind.MOVE -> "moved"; TransferKind.DELETE -> "deleted"
+        TransferKind.OFFLINE_SAVE -> "saved offline"; TransferKind.OFFLINE_REMOVE -> "removed from offline"
+    }
+
+    private fun offline(s: TransferStatus, what: String): String {
+        val save = s.kind == TransferKind.OFFLINE_SAVE
+        return when (s.state) {
+            TransferState.QUEUED -> "Waiting to ${base(s.kind)} ${noun(s.itemCount)}"
+            TransferState.RUNNING -> when {
+                !save -> "Removing the offline copy of $what…"
+                s.totalBytes > 0 -> "Saving $what offline… ${(s.fraction * 100).toInt()}%"
+                else -> "Getting ready to save $what offline…"
+            }
+            TransferState.DONE -> if (save) "Saved ${noun(s.itemCount)} offline" else "Removed the offline copy of ${noun(s.itemCount)}"
+            TransferState.CANCELLED -> "Cancelled"
+            TransferState.FAILED -> (if (save) "Couldn't save ${noun(s.failedItems.size.coerceAtLeast(1))} offline" else "Couldn't remove the offline copy") + (s.message?.let { ": $it" } ?: "")
+        }
+    }
 
     fun describe(s: TransferStatus): String {
         val what = if (s.itemCount == 1 && s.currentName.isNotEmpty()) "\"${s.currentName}\"" else noun(s.itemCount)
+        if (s.kind == TransferKind.OFFLINE_SAVE || s.kind == TransferKind.OFFLINE_REMOVE) return offline(s, what)
         return when (s.state) {
             TransferState.QUEUED -> "Waiting to ${base(s.kind)} ${noun(s.itemCount)}"
             TransferState.RUNNING -> if (s.totalBytes > 0) "${ing(s.kind)} $what… ${(s.fraction * 100).toInt()}%" else "${ing(s.kind)} $what…"

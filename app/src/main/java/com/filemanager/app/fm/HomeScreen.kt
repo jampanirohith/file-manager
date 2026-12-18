@@ -2,12 +2,14 @@ package com.filemanager.app.fm
 
 import android.app.Activity
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.RelativeSizeSpan
 import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -95,7 +97,7 @@ class HomeScreen(
         addView(searchButton); addView(moreButton)
     }
     private val title = TextView(activity).apply {
-        text = "My Files"; textSize = 28f; setTextColor(p.foreground); typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+        text = "My Files"; textSize = 28f; setTextColor(p.foreground); typeface = com.filemanager.app.UvFont.light
         setPadding(dp(GUTTER + 8), dp(2), dp(GUTTER + 8), dp(12))
         isFocusable = true
         ViewCompatHeading.mark(this)
@@ -103,7 +105,7 @@ class HomeScreen(
     /** Row one: this device's own storage and, when one is inserted, the SD card or USB drive. Nothing else goes here. */
     private val topCards = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
     private val otherLabel = TextView(activity).apply {
-        text = "Other storage and devices"; textSize = 13f; setTextColor(p.secondary); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        text = "Other storage and devices"; textSize = 13f; setTextColor(p.secondary); typeface = com.filemanager.app.UvFont.medium
         setPadding(dp(8), dp(SECTION), 0, dp(GAP - 2))
         ViewCompatHeading.mark(this)
     }
@@ -115,7 +117,7 @@ class HomeScreen(
         contentDescription = "Add storage"
         setOnClickListener { host.addStorage() }
         addView(ImageView(activity).apply { setImageDrawable(ViewerUi.icon(activity, R.drawable.ic_add, p.accent)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(dp(20), dp(20)))
-        addView(TextView(activity).apply { text = "Add storage"; textSize = 15f; setTextColor(p.accent); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) },
+        addView(TextView(activity).apply { text = "Add storage"; textSize = 15f; setTextColor(p.accent); typeface = com.filemanager.app.UvFont.medium },
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
     }
     private val storageBox = LinearLayout(activity).apply {
@@ -131,7 +133,7 @@ class HomeScreen(
         setPadding(dp(16), dp(12), dp(16), dp(8))
         visibility = View.GONE
     }
-    private val categoryBox = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(GUTTER), 0, dp(GUTTER), 0) }
+    private val categoryBox = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val trashCount = TextView(activity).apply { textSize = 13.5f; setTextColor(p.secondary) }
     private val trashRow = LinearLayout(activity).apply {
         gravity = Gravity.CENTER_VERTICAL
@@ -143,15 +145,15 @@ class HomeScreen(
         addView(trashCount, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
         addView(ImageView(activity).apply { setImageDrawable(ViewerUi.icon(activity, R.drawable.ic_chevron_right, p.tertiary)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(dp(24), dp(24)))
     }
+    /** Holds the storage cards, the categories and Recently deleted: one column on a phone, two panes side by side on a wide window (see [arrange]). */
+    private val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val content = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(0, 0, 0, dp(20))
         addView(title)
-        addView(storageBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(GUTTER), 0, dp(GUTTER), 0) })
-        addView(accessBanner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(GUTTER), dp(GAP + 4), dp(GUTTER), 0) })
-        addView(categoryBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(SECTION) })
-        addView(trashRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(dp(GUTTER), dp(GAP), dp(GUTTER), 0) })
+        addView(body, LinearLayout.LayoutParams(-1, -2))
     }
+    private var size = Size.COMPACT
     private val scroll = ScrollView(activity).apply {
         isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; isFillViewport = true
         addView(content, FrameLayout.LayoutParams(-1, -2))
@@ -167,13 +169,52 @@ class HomeScreen(
 
     init {
         services.space.addListener(sizeListener)
+        arrange()
         buildCategories()
-        WidthCap.install(view, content, HOME_MAX_DP)
-        // The search and menu buttons line up with the centred content, not with the edge of a wide screen.
+        // Home follows the width it really has (a window, a split screen, a rotation, a navigation rail beside it): the layout class decides
+        // the columns, and the content is a centred column of a sensible width. The search and menu buttons line up with that column.
         view.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
-            val side = WidthCap.side(right - left, dp(HOME_MAX_DP))
-            if (side != capSide) { capSide = side; applyTopPadding() }
+            val width = right - left
+            if (width <= 0) return@addOnLayoutChangeListener
+            val wanted = Size.forWidth((width / activity.resources.displayMetrics.density).toInt())
+            if (wanted != size) { size = wanted; view.post { relayoutForSize() } }
+            val side = WidthCap.side(width, dp(wanted.maxDp))
+            if (side != capSide) { capSide = side; content.setPadding(side, 0, side, dp(20)); applyTopPadding() }
         }
+    }
+
+    /** Puts the four blocks of Home where the current window class wants them. */
+    private fun arrange() {
+        for (v in listOf<View>(storageBox, accessBanner, categoryBox, trashRow)) (v.parent as? ViewGroup)?.removeView(v)
+        body.removeAllViews()
+        val g = dp(GUTTER)
+        if (size == Size.EXPANDED) {
+            // Wide window: the storages on the left, the categories on the right, both visible without scrolling on a tablet in landscape.
+            body.orientation = LinearLayout.HORIZONTAL
+            val left = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val right = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            left.addView(storageBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, 0, g / 2, 0) })
+            right.addView(accessBanner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g / 2, 0, g, dp(GAP)) })
+            right.addView(categoryBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g / 2, 0, g, 0) })
+            right.addView(trashRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g / 2, dp(GAP), g, 0) })
+            body.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
+            body.addView(right, LinearLayout.LayoutParams(0, -2, 1f))
+        } else {
+            body.orientation = LinearLayout.VERTICAL
+            body.addView(storageBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, 0, g, 0) })
+            body.addView(accessBanner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, dp(GAP + 4), g, 0) })
+            body.addView(categoryBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, dp(SECTION), g, 0) })
+            body.addView(trashRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g, dp(GAP), g, 0) })
+        }
+    }
+
+    private fun relayoutForSize() {
+        if (activity.isFinishing) return
+        arrange()
+        buildCategories()
+        cardsKey = ""
+        renderCards()
+        renderCategoryCounts(AccessProbe.mode(activity), counts)
     }
 
     private fun applyTopPadding() { topRow.setPadding(dp(8) + capSide, topInset, dp(8) + capSide, 0) }
@@ -268,7 +309,7 @@ class HomeScreen(
         accessBanner.visibility = View.VISIBLE
         accessBanner.addView(TextView(activity).apply {
             text = if (mode == AccessMode.NONE) "Allow access to your files" else "Showing photos, videos and audio only"
-            textSize = 16f; setTextColor(p.foreground); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            textSize = 16f; setTextColor(p.foreground); typeface = com.filemanager.app.UvFont.medium
         })
         accessBanner.addView(TextView(activity).apply {
             text = "Documents, downloads and other folders need access to all files. You decide, and you can change it any time in Settings."
@@ -309,7 +350,8 @@ class HomeScreen(
 
         // The views are only rebuilt when something on a card changed: Home is refreshed often, and rebuilding identical cards each time costs
         // frames and makes a press in progress vanish.
-        val key = (top + others).joinToString("\n") { listOf(it.id, it.label, it.primary, it.secondary, it.fraction, it.status).joinToString("\u001f") }
+        val columns = size.storageColumns
+        val key = size.name + (top + others).joinToString("\n", prefix = "\n") { listOf(it.id, it.label, it.primary, it.secondary, it.fraction, it.status).joinToString("\u001f") }
         if (key == cardsKey) return
         cardsKey = key
 
@@ -319,8 +361,12 @@ class HomeScreen(
         }
         otherLabel.visibility = if (others.isEmpty()) View.GONE else View.VISIBLE
         otherCards.removeAllViews()
-        HomeStorageLayout.rows(others).forEachIndexed { row, group ->
-            group.forEach { m -> otherCards.addView(wideCard(m), LinearLayout.LayoutParams(-1, -2).apply { if (row > 0) topMargin = dp(GAP) }) }
+        HomeStorageLayout.rows(others, columns).forEachIndexed { row, group ->
+            val line = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            // Cards of one row are as tall as the tallest of them, so the row has an even edge.
+            group.forEachIndexed { i, m -> line.addView(wideCard(m), LinearLayout.LayoutParams(0, -1, 1f).apply { if (i > 0) marginStart = dp(GAP) }) }
+            repeat(columns - group.size) { line.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = dp(GAP) }) }
+            otherCards.addView(line, LinearLayout.LayoutParams(-1, -2).apply { if (row > 0) topMargin = dp(GAP) })
         }
         (addStorage.layoutParams as LinearLayout.LayoutParams).topMargin = dp(GAP)
     }
@@ -336,38 +382,39 @@ class HomeScreen(
         contentDescription = listOfNotNull(m.label, m.primary, m.secondary?.removePrefix("| ")?.let { "of $it" }, m.status).joinToString(", ")
     }
 
+    /** A round-cornered tile that holds a storage's symbol: tinted with the accent, the same on every card. */
+    private fun iconTile(@DrawableRes res: Int): View = FrameLayout(activity).apply {
+        background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(p.accent, 34)) }
+        addView(ImageView(activity).apply { setImageDrawable(ViewerUi.icon(activity, res, p.accent)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+    }
+
     /**
-     * A card that has a row to itself: icon and name on the left, the numbers on the right, the bar (or the state in words) underneath.
-     * Used for everything below the first row, so a long device name never has to share its row with a second card.
+     * A storage on a row of its own (everything below the first row): its symbol, its name (the address of a Google account, the name of a
+     * device) with one small line under it, the amount on the right and the capacity bar under all of it. The name gets whatever room is
+     * left, so a long address is shortened with "..." instead of pushing the numbers off the card.
      */
     private fun wideCard(m: HomeCardModel): View {
-        val box = cardSurface(m, 16, 12, 16, 14).apply { minimumHeight = dp(WIDE_CARD_MIN_HEIGHT) }
+        val box = cardSurface(m, 14, 12, 14, 12).apply { minimumHeight = dp(WIDE_CARD_MIN_HEIGHT) }
+        val caption = listOfNotNull(m.status, m.secondary?.removePrefix("| ")?.let { "$it total" }).joinToString("  ·  ")
         box.addView(LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(ImageView(activity).apply { setImageDrawable(ViewerUi.icon(activity, m.iconRes, p.tertiary)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(dp(20), dp(20)))
+            addView(iconTile(m.iconRes), LinearLayout.LayoutParams(dp(40), dp(40)))
+            addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(activity).apply {
+                    text = m.label; textSize = 15f; setTextColor(p.foreground); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                    typeface = com.filemanager.app.UvFont.medium
+                })
+                if (caption.isNotEmpty()) addView(TextView(activity).apply {
+                    text = caption; textSize = 12.5f; setTextColor(p.secondary); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12); marginEnd = dp(10) })
             addView(TextView(activity).apply {
-                text = m.label; textSize = 14.5f; setTextColor(p.foreground); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(12); marginEnd = dp(12) })
-            addView(TextView(activity).apply {
-                val text = SpannableStringBuilder(m.primary)
-                if (!m.secondary.isNullOrEmpty()) {
-                    val start = text.length
-                    text.append("  ").append(m.secondary)
-                    text.setSpan(RelativeSizeSpan(0.8f), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    text.setSpan(ForegroundColorSpan(p.tertiary), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                }
-                this.text = text; textSize = 15f; setTextColor(p.secondary); maxLines = 1
-                typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+                text = m.primary; textSize = 15f; setTextColor(p.foreground); maxLines = 1
+                typeface = com.filemanager.app.UvFont.light
             }, LinearLayout.LayoutParams(-2, -2))
         })
-        if (m.fraction != null) {
-            box.addView(UsageBar(activity).apply { fraction = m.fraction }, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(12) })
-        } else if (!m.status.isNullOrEmpty()) {
-            box.addView(TextView(activity).apply {
-                text = m.status; textSize = 12f; setTextColor(p.secondary); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-                setPadding(dp(32), dp(6), 0, 0)
-            })
-        }
+        if (m.fraction != null) box.addView(UsageBar(activity).apply { fraction = m.fraction }, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(10) })
         return box
     }
 
@@ -391,7 +438,7 @@ class HomeScreen(
                 text.setSpan(RelativeSizeSpan(0.55f), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 text.setSpan(ForegroundColorSpan(p.tertiary), start, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
-            this.text = text; setTextColor(p.foreground); maxLines = 1; typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            this.text = text; setTextColor(p.foreground); maxLines = 1; typeface = com.filemanager.app.UvFont.light
             gravity = Gravity.CENTER_VERTICAL
             TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this, 12, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         }, LinearLayout.LayoutParams(-1, dp(30)))
@@ -409,14 +456,17 @@ class HomeScreen(
     // ---- Categories --------------------------------------------------------------------------------------
 
     private fun buildCategories() {
+        categoryBox.removeAllViews()
+        countViews.clear()
         val all = com.filemanager.app.storage.HomeCategories.ALL
-        all.chunked(COLUMNS).forEachIndexed { rowIndex, rowItems ->
+        val columns = size.categoryColumns
+        all.chunked(columns).forEachIndexed { rowIndex, rowItems ->
             val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
             rowItems.forEachIndexed { i, c ->
                 row.addView(tile(c), LinearLayout.LayoutParams(0, dp(TILE_HEIGHT), 1f).apply { if (i > 0) marginStart = dp(GAP) })
             }
             // Pad the last row so the tiles keep the width of the others.
-            repeat(COLUMNS - rowItems.size) { row.addView(View(activity), LinearLayout.LayoutParams(0, dp(TILE_HEIGHT), 1f).apply { marginStart = dp(GAP) }) }
+            repeat(columns - rowItems.size) { row.addView(View(activity), LinearLayout.LayoutParams(0, dp(TILE_HEIGHT), 1f).apply { marginStart = dp(GAP) }) }
             categoryBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { if (rowIndex > 0) topMargin = dp(GAP) })
         }
     }
@@ -469,10 +519,16 @@ private const val CARD_HEIGHT = 100
 private const val WIDE_CARD_MIN_HEIGHT = 68
 private const val TILE_HEIGHT = 84
 private const val ROW_HEIGHT = 48
-/** The six categories sit in two full rows of three, so the grid has no hole and every label has room on a narrow phone. */
-private const val COLUMNS = 3
-/** Home is a centred column this wide on a tablet. */
-private const val HOME_MAX_DP = 600
+/**
+ * What kind of window Home is in, decided by its real width in dp: a phone (one column), a tablet in portrait or a phone in landscape
+ * (a wider column, storages two to a row, the categories in one row), and a wide window (two panes side by side).
+ */
+private enum class Size(val maxDp: Int, val categoryColumns: Int, val storageColumns: Int) {
+    COMPACT(10_000, 3, 1), MEDIUM(820, 6, 2), EXPANDED(1180, 3, 1);
+    companion object {
+        fun forWidth(dp: Int): Size = when { dp >= 860 -> EXPANDED; dp >= 600 -> MEDIUM; else -> COMPACT }
+    }
+}
 /** Category counts are read again after this long even if the media index reported nothing (files in folders it does not watch). */
 private const val COUNTS_MAX_AGE_MS = 120_000L
 
@@ -484,8 +540,8 @@ internal object HomeStorageLayout {
     /** Removable volumes beyond the first one; they join the other storage below. */
     fun <T : Any> below(removable: List<T>): List<T> = removable.drop(1)
 
-    /** The cards below the first row, one to a row, each as wide as the screen. */
-    fun <T : Any> rows(cards: List<T>): List<List<T>> = cards.map { listOf(it) }
+    /** The cards below the first row: one to a row on a phone, [columns] to a row on a wider window. */
+    fun <T : Any> rows(cards: List<T>, columns: Int = 1): List<List<T>> = cards.chunked(columns.coerceAtLeast(1))
 }
 
 /** Marks a view as a heading for TalkBack without an extra dependency on every call site. */

@@ -44,4 +44,31 @@ internal object MenuPlacement {
         val height = minOf(measuredHeight, maxOf(room, minHeight))
         return Result(popupTop - anchorBottom, height, cardTop)
     }
+
+    /**
+     * The same menu for a button at the bottom of the screen (the More button of the selection bar): the card sits *above* [clearTop] (the top
+     * edge of the bar that holds the button), so it never covers the bar's own buttons and never runs into the gesture / navigation bar.
+     * If the room above is short the card is capped and scrolls.
+     *
+     * @param anchorBottom bottom edge of the button, which is what the window is hung from.
+     * @param clearTop top edge of the bar (or of the button when it has no bar); the card ends [gap] above it.
+     * @param visibleTop top edge of the usable window (below the status bar).
+     * @param bottomPad room below the card inside the popup (for the shadow).
+     */
+    fun placeAbove(
+        anchorBottom: Int,
+        clearTop: Int,
+        visibleTop: Int,
+        measuredHeight: Int,
+        bottomPad: Int,
+        gap: Int,
+        margin: Int,
+        minHeight: Int
+    ): Result {
+        val popupBottom = clearTop - gap + bottomPad
+        val room = popupBottom - visibleTop - margin
+        val height = minOf(measuredHeight, maxOf(room, minHeight))
+        val popupTop = popupBottom - height
+        return Result(popupTop - anchorBottom, height, popupTop)
+    }
 }

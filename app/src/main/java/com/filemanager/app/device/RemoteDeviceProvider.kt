@@ -40,7 +40,7 @@ class RemoteDeviceProvider(
     private fun client() = source.client()
 
     /** One request to the other phone; its answer is turned into a sentence that says what to do (for example, that it is not sharing yet). */
-    private fun rpc(type: Int, fields: Map<String, String> = emptyMap(), timeoutMs: Long = 30_000): Frame =
+    private fun rpc(type: Int, fields: Map<String, String> = emptyMap(), timeoutMs: Long = LIST_TIMEOUT_MS): Frame =
         try { client().call(type, fields, timeoutMs = timeoutMs) } catch (e: StorageException) { throw RemoteErrors.explain(e, device.name) }
 
     private fun item(e: RemoteEntry, parent: String?): StorageItem {
@@ -129,7 +129,7 @@ class RemoteDeviceProvider(
             return n
         }
 
-        private fun fetch(at: Long, want: Long): ByteArray = rpc(Rpc.READ, mapOf("path" to path, "offset" to at.toString(), "length" to want.toString())).body
+        private fun fetch(at: Long, want: Long): ByteArray = rpc(Rpc.READ, mapOf("path" to path, "offset" to at.toString(), "length" to want.toString()), timeoutMs = READ_TIMEOUT_MS).body
 
         private fun fill(): Boolean {
             if (eof || position >= end) return false
@@ -199,6 +199,10 @@ class RemoteDeviceProvider(
         /** Fetches the next chunk of a file while the reader is still busy with the one before. */
         private val prefetcher = java.util.concurrent.Executors.newCachedThreadPool { r -> Thread(r, "uv-read-ahead").apply { isDaemon = true } }
         const val PREFIX = "dev:"
+        /** How long a folder listing or a size is waited for. A device that is on answers in well under a second; one that has gone away is reported after this. */
+        const val LIST_TIMEOUT_MS = 15_000L
+        /** A chunk of a file is 256 kB; over a slow Wi-Fi it can take a few seconds. */
+        const val READ_TIMEOUT_MS = 30_000L
         fun idFor(deviceId: String) = PREFIX + deviceId
     }
 }

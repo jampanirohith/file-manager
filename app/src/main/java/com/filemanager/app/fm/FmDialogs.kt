@@ -93,8 +93,7 @@ object FmDialogs {
     }
 
     /**
-     * Long text the person may want to keep: selectable, scrollable, in a monospace font, with Copy and Share. Used for the Drive
-     * sign-in help and for Diagnostics.
+     * Long text the person may want to keep: selectable, scrollable, in a monospace font, with Copy and Share. Used for Diagnostics.
      */
     fun report(activity: Activity, title: String, text: String, onClose: () -> Unit = {}) {
         val p = UvPalette.from(activity)

@@ -12,8 +12,8 @@ android {
         applicationId = "com.filemanager.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 17
-        versionName = "3.5"
+        versionCode = 18
+        versionName = "3.6"
 
         // LibVLC ships native libraries for every ABI; keep the ones real devices use to hold the APK size down.
         ndk {
@@ -44,7 +44,9 @@ android {
 val obsoleteFiles = listOf(
     "src/main/res/values-night/colors.xml",
     "src/main/res/values-night/themes.xml",
-    "src/main/java/com/filemanager/app/ViewerDock.kt"
+    "src/main/java/com/filemanager/app/ViewerDock.kt",
+    // 3.6 removed the Drive sign-in help; an old copy would no longer compile (its helpers moved to SigningInfo.kt).
+    "src/main/java/com/filemanager/app/fm/DriveHelp.kt"
 )
 // 3.5 renamed the package from com.example.universalviewer to com.filemanager.app. Unpacking this zip over an older folder leaves the old
 // source folders behind, and their files would be compiled against a package and resources that no longer exist.

@@ -413,6 +413,12 @@ class CbzViewerActivity : AppCompatActivity() {
 
     // ---- lifecycle ----------------------------------------------------------------------------------------
 
+    /** Continuous mode sizes each page to the list's width, so a new window shape needs the pages measured again. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        pageList?.let { list -> list.post { list.adapter?.notifyDataSetChanged() } }
+    }
+
     override fun onPause() {
         if (pages.isNotEmpty()) ViewerStateStore.saveComicPage(this, uri, currentPage)
         super.onPause()

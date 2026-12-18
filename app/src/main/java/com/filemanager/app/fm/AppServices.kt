@@ -60,7 +60,15 @@ class AppServices private constructor(val app: Application) {
     /** Hands videos and songs of other phones and of Drive to the players as local addresses (see StreamOpen). */
     val streams = com.filemanager.app.io.StreamServer(log = { Diag.log("stream", it) })
     val listings = ListingCache(File(app.filesDir, "listings"))
+    /** What the person chose to keep on this phone from other devices and Google Drive ("Save offline"). Never trimmed by the app. */
+    val offline = com.filemanager.app.storage.OfflineStore(File(app.filesDir, "offline"))
     val categories = CategoryRepository(app, registry)
+    /** The files of each category as they were last read, kept in memory and on disk (see [CategoryIndex]). */
+    val categoryIndex = com.filemanager.app.storage.CategoryIndex(File(app.filesDir, "index")) { id ->
+        (registry.get(id) as? LocalStorageProvider)?.let { p ->
+            com.filemanager.app.storage.CategoryIndex.Owner(p.rootId, p.label, p.getItem(p.rootId)?.capabilities ?: com.filemanager.app.storage.Capabilities.READ_ONLY)
+        }
+    }
     @Volatile var volumes: List<VolumeInfo> = emptyList()
         private set
 
@@ -116,7 +124,7 @@ class AppServices private constructor(val app: Application) {
             val now = registry.all().filter { it.kind == LocationKind.DEVICE || it.kind == LocationKind.DRIVE }.map { it.id }.toSet()
             val gone = knownRemote - now
             knownRemote = now
-            if (gone.isNotEmpty()) inBackground { gone.forEach { listings.forget(it) } }
+            if (gone.isNotEmpty()) inBackground { gone.forEach { listings.forget(it); offline.forgetStorage(it) } }
         }
     }
 
@@ -158,6 +166,8 @@ class AppServices private constructor(val app: Application) {
                 thumbMaker = ThumbEncoder()
             )
             hub.addListener {
+                // A device that just connected: save its top folders now, not at the next resume.
+                warmPool.execute { try { warmDevices() } catch (e: Exception) { Diag.log("warm", "saving a device's folders failed", e) } }
                 try { SyncScheduler.update(app, hub) } catch (e: Exception) { Diag.log("hub", "background sync could not be scheduled", e) }
                 // Pairing, turning Common Storage on or off or sharing on or off changes what must keep running: discovery, and the service with its notification.
                 applyVisibility()
@@ -271,6 +281,91 @@ class AppServices private constructor(val app: Application) {
         spacePool.execute { try { if (refreshLocations(force)) main.post { volumeListeners.forEach { it() } } } catch (e: Exception) { Diag.log("storage", "re-reading the storages failed", e) } }
     }
 
+    // ---- Getting ready in advance ---------------------------------------------------------------------------
+    // A moment after the app opens, while the person is still looking at Home, the lists of pictures, videos, music and documents are read
+    // and saved, the first screenfuls of their thumbnails are made, and the folders of connected devices are saved. Photos, an album or a
+    // folder of another phone then opens from what is already here. One low-priority thread; nothing here is needed for the app to work.
+    private val warmPool = Executors.newSingleThreadExecutor(SafeThreads.factory("uv-warm", Thread.MIN_PRIORITY))
+    @Volatile private var warmedAt = 0L
+    @Volatile private var devicesWarmedAt = 0L
+
+    private val warmTask = Runnable { warmUp() }
+
+    /** [warmUp] a moment from now, so Home is on screen and drawn first. Calling it again before it runs just restarts the wait. */
+    fun warmUpSoon() { main.removeCallbacks(warmTask); main.postDelayed(warmTask, 1200) }
+
+    /** Reads, saves and pre-draws what the next screens will need. Does nothing again within [WARM_EVERY_MS] unless [force]. */
+    fun warmUp(force: Boolean = false) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && warmedAt != 0L && now - warmedAt < WARM_EVERY_MS) return
+        warmedAt = now
+        warmPool.execute {
+            try {
+                val mode = AccessProbe.mode(app)
+                if (mode != AccessMode.NONE) warmCategories(mode)
+                warmDevices()
+            } catch (e: Exception) { Diag.log("warm", "getting ready in advance failed", e) }
+        }
+    }
+
+    /** Re-reads one category from the media index and keeps it. Returns the saved list and whether it differs from what was kept before. */
+    fun refreshCategory(c: com.filemanager.app.storage.Category, verify: Boolean = false): Pair<com.filemanager.app.storage.IndexSnapshot, Boolean> {
+        synchronized(categoryLocks.getOrPut(c.id) { Any() }) {
+            // Two screens asking at the same moment (the warm-up and a screen opened a second after the app) read the media list once.
+            categoryIndex.inMemory(c.id)?.let { recent ->
+                if (!verify && android.os.SystemClock.elapsedRealtime() - (categoryReadAt[c.id] ?: 0L) < 3_000L) return recent to false
+            }
+            val items = categories.listRaw(c, verify = verify)
+            val changed = categoryIndex.update(c.id, items)
+            categoryReadAt[c.id] = android.os.SystemClock.elapsedRealtime()
+            return categoryIndex.peek(c.id)!! to changed
+        }
+    }
+
+    private val categoryLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val categoryReadAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** True when a saved list should be read again: Android reported a change in the media index since it was made, or it is a few minutes old. */
+    fun categoryNeedsCheck(s: com.filemanager.app.storage.IndexSnapshot, now: Long = System.currentTimeMillis()): Boolean =
+        s.builtAt <= mediaChangedAt || now - s.builtAt > CATEGORY_FRESH_MS
+
+    private fun warmCategories(mode: AccessMode) {
+        val density = app.resources.displayMetrics.density
+        val groups = ArrayList<Pair<List<com.filemanager.app.storage.StorageItem>, Int>>()
+        for (c in com.filemanager.app.storage.HomeCategories.ALL) {
+            if (!com.filemanager.app.storage.AccessPolicy.canList(c, mode) || com.filemanager.app.storage.Categories.selection(c) == null) continue
+            val snap = try { refreshCategory(c).first } catch (e: Exception) { Diag.log("warm", "${c.id} could not be read", e); continue }
+            when (c) {
+                com.filemanager.app.storage.Category.IMAGES -> {
+                    groups += com.filemanager.app.storage.Albums.group(snap.items).take(48).map { it.cover } to (160 * density).toInt()
+                    groups += snap.items.take(160) to (128 * density).toInt()
+                }
+                com.filemanager.app.storage.Category.VIDEOS -> groups += snap.items.take(80) to (128 * density).toInt()
+                else -> Unit
+            }
+        }
+        if (groups.isNotEmpty()) thumbs.warmAll(groups, 260)
+    }
+
+    /** Saves the top folders of every connected paired device, so they show at once next time and still show when the device is away. */
+    private fun warmDevices() {
+        val hub = hubInstance ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (devicesWarmedAt != 0L && now - devicesWarmedAt < DEVICE_WARM_EVERY_MS) return
+        for (provider in registry.all().filter { it.kind == LocationKind.DEVICE }) {
+            if (hub.linkState(provider.id.removePrefix(com.filemanager.app.device.RemoteDeviceProvider.PREFIX)) != com.filemanager.app.device.LinkState.CONNECTED) continue
+            devicesWarmedAt = now     // only a device that was really reachable counts; one that connects later is still warmed
+            try {
+                val top = provider.listChildren("")
+                listings.put(provider.id, "", provider.pathChain(""), top)
+                for (storage in top.filter { it.isDirectory && !it.isHidden }.take(4)) {
+                    val kids = provider.listChildren(storage.itemId)
+                    listings.put(provider.id, storage.itemId, provider.pathChain(storage.itemId), kids)
+                }
+            } catch (e: Exception) { Diag.log("warm", "${provider.label}: its folders could not be saved in advance", e) }
+        }
+    }
+
     /** The recycle bin of the volume that holds [path], or null when the path is on none of them. */
     fun trashFor(path: String): TrashStore? {
         val owner = registry.localOwnerOf(path) ?: return null
@@ -282,6 +377,11 @@ class AppServices private constructor(val app: Application) {
     companion object {
         /** How long the list of mounted storages is trusted without a broadcast from Android saying it changed. */
         const val VOLUMES_TTL_MS = 60_000L
+        /** How often the lists and thumbnails are got ready in advance while the app stays open. */
+        const val WARM_EVERY_MS = 5 * 60_000L
+        /** A saved list younger than this, with no change reported since, is trusted without reading the media index again. */
+        const val CATEGORY_FRESH_MS = 2 * 60_000L
+        const val DEVICE_WARM_EVERY_MS = 3 * 60_000L
         @Volatile private var instance: AppServices? = null
         fun get(context: Context): AppServices {
             instance?.let { return it }

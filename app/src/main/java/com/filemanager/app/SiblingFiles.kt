@@ -74,6 +74,8 @@ object SiblingFiles {
 
     private fun fromContent(context: Context, uri: Uri): String? {
         val authority = uri.authority ?: return null
+        // A picture of another phone or of Drive has no folder on this phone; resolving it would fetch the whole file only to find that out.
+        if (com.filemanager.app.fm.RemoteContentProvider.isRemote(uri)) return null
         try {
             if (DocumentsContract.isDocumentUri(context, uri)) {
                 val id = DocumentsContract.getDocumentId(uri)

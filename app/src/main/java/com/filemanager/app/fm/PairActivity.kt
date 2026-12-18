@@ -85,7 +85,7 @@ class PairActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), 0, dp(4), 0)
             addView(back)
-            addView(TextView(this@PairActivity).apply { text = "Add a device"; textSize = 22f; setTextColor(p.foreground); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) },
+            addView(TextView(this@PairActivity).apply { text = "Add a device"; textSize = 22f; setTextColor(p.foreground); typeface = com.filemanager.app.UvFont.medium },
                 LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
         }
 

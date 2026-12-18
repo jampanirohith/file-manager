@@ -36,7 +36,11 @@ object DeviceDialogs {
         val offline = services.drive.offlineBytes(email)
         val detail = if (offline > 0) "Offline copies (${com.filemanager.app.storage.PathUtil.formatSize(offline)}) are deleted from this phone. Nothing is deleted from Google Drive." else "Nothing is deleted from Google Drive."
         FmDialogs.confirm(activity, "Remove $email?", detail, "Remove") {
-            services.inBackground { services.drive.remove(email); services.main.post { Toast.makeText(activity, "Removed", Toast.LENGTH_SHORT).show(); onChanged() } }
+            services.inBackground {
+                services.drive.remove(email)
+                val id = com.filemanager.app.drive.DriveProvider.idFor(email)
+                services.listings.forget(id); services.offline.forgetStorage(id)
+                services.main.post { Toast.makeText(activity, "Removed", Toast.LENGTH_SHORT).show(); onChanged() } }
         }
     }
 }

@@ -33,7 +33,7 @@ class LaunchSafetyTest {
         assertTrue("nav is assigned", nav > 0)
         assertTrue("the bar is built before Home ($nav < $home)", nav < home)
         assertTrue("the bar is built before Browse ($nav < $browse)", nav < browse)
-        assertTrue("applyNav tolerates being called too early", s.contains("if (!::nav.isInitialized) return"))
+        assertTrue("applyNav tolerates being called too early", s.contains("if (!::nav.isInitialized || !::rail.isInitialized) return"))
     }
 
     @Test

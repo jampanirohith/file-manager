@@ -16,6 +16,13 @@ object CollectionPolicy {
 
     enum class Kind { IMAGE, VIDEO }
 
+    /** The slice [first, second) of at most [max] items of a list of [total], around position [at]: the whole list when it fits. */
+    fun window(total: Int, at: Int, max: Int = MAX_ITEMS): Pair<Int, Int> {
+        if (total <= max) return 0 to total
+        val from = (at - max / 2).coerceIn(0, total - max)
+        return from to from + max
+    }
+
     /**
      * Several files shared together open as one collection only when every one of them is the same media kind (all pictures or
      * all videos). Mixed or other shares keep opening each file in its own window.

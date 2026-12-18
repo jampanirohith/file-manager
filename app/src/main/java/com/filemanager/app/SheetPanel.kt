@@ -106,7 +106,7 @@ class SheetPanel(private val activity: Activity, private val host: FrameLayout) 
         header.addView(back)
         val title = TextView(activity).apply {
             textSize = 20f
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            typeface = com.filemanager.app.UvFont.medium
             setTextColor(p.foreground)
             setPadding(dp(8), 0, dp(8), 0)
             androidx.core.view.ViewCompat.setAccessibilityHeading(this, true)
@@ -183,7 +183,7 @@ class SheetPanel(private val activity: Activity, private val host: FrameLayout) 
                 is Item.Heading -> { group = null; items.addView(TextView(activity).apply {
                     text = item.text
                     textSize = 13f
-                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                    typeface = com.filemanager.app.UvFont.medium
                     setTextColor(p.secondary)
                     setPadding(dp(8), dp(16), dp(8), dp(2))
                     androidx.core.view.ViewCompat.setAccessibilityHeading(this, true)

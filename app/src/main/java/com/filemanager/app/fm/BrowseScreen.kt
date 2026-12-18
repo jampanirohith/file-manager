@@ -21,6 +21,8 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.filemanager.app.GenerationToken
+import com.filemanager.app.FileClassifier
+import com.filemanager.app.FileType
 import com.filemanager.app.MenuAction
 import com.filemanager.app.MenuGroup
 import com.filemanager.app.R
@@ -78,14 +80,19 @@ class BrowseScreen(
     }
 
     /** Extra rows for the More menu of the selection bar (Add to Common Storage, Keep offline ...), supplied by later features. */
-    var extraSelectionActions: (List<StorageItem>) -> List<MenuAction> = { emptyList() }
+    /** Extra rows for the selection More menu: the selected items and the ids of the folders from the root down to the one that holds them. */
+    var extraSelectionActions: (List<StorageItem>, List<String>) -> List<MenuAction> = { _, _ -> emptyList() }
 
     /** [hereProvider] / [hereFolder]: the folder the items were chosen in, offered first in the destination list (null from a category or a search). */
     private class Pending(val kind: TransferKind, val source: StorageProvider, val items: List<StorageItem>, val hereProvider: String? = null, val hereFolder: String? = null)
     /** [savedAt] is non-zero when the list is the saved copy of a folder that could not be reached just now. */
     private class Loaded(val entries: List<Entry>, val chain: List<StorageItem>, val writable: Boolean, val sourceMode: AccessMode?, val savedAt: Long = 0L, val savedReason: String? = null,
         /** Folders whose item count was left out so the list could appear at once; [countFolders] fills them in. */
-        val uncounted: List<Entry> = emptyList())
+        val uncounted: List<Entry> = emptyList(),
+        /** For a category list shown from the saved index: the list is read again in the background and replaces this one when it differs. */
+        val revalidate: Long? = null,
+        /** A folder of another device or Drive shown from its saved copy: it is listed again from the device in the background. */
+        val liveCheck: Boolean = false)
 
     private val p = UvPalette.from(activity)
     private val settings = services.settings
@@ -95,6 +102,11 @@ class BrowseScreen(
     private var searchToken = CancelToken()
     private val prefetchPool = Executors.newSingleThreadExecutor(SafeThreads.factory("uv-prefetch", Thread.MIN_PRIORITY))
     private val countPool = Executors.newSingleThreadExecutor(SafeThreads.factory("uv-count", Thread.MIN_PRIORITY))
+    // Opening a file of another phone copies it first, which can take minutes. That runs here, never on [io] (which every folder, category and
+    // search load waits for): a big download used to freeze the whole screen behind it. [liveCheckPool] re-reads a folder shown from its saved copy.
+    private val openPool = Executors.newFixedThreadPool(3, SafeThreads.factory("uv-open"))
+    private val liveCheckPool = Executors.newSingleThreadExecutor(SafeThreads.factory("uv-live"))
+    private var openCancel: CancelToken? = null
 
     // ---- State ---------------------------------------------------------------------------------------
     private var providerId: String? = null
@@ -144,7 +156,7 @@ class BrowseScreen(
     private val backButton = ViewerUi.iconButton(activity, R.drawable.ic_back, "Back") { onBackArrow() }
     private val titleView = TextView(activity).apply {
         textSize = 22f; setTextColor(p.foreground); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = com.filemanager.app.UvFont.medium
     }
     private val newFolderButton = ViewerUi.iconButton(activity, R.drawable.ic_add, "New folder") { promptNewFolder() }
     private val searchButton = ViewerUi.iconButton(activity, R.drawable.ic_search, "Search") { startSearch() }
@@ -160,7 +172,7 @@ class BrowseScreen(
 
     private val closeSelectionButton = ViewerUi.iconButton(activity, R.drawable.ic_close, "Cancel selection") { clearSelection() }
     private val selectionTitle = TextView(activity).apply {
-        textSize = 20f; setTextColor(p.foreground); maxLines = 1; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textSize = 20f; setTextColor(p.foreground); maxLines = 1; typeface = com.filemanager.app.UvFont.medium
     }
     private val selectAllButton = ViewerUi.iconButton(activity, R.drawable.ic_select_all, "Select all") { selectAll() }
     private val selectionRow = LinearLayout(activity).apply {
@@ -211,7 +223,7 @@ class BrowseScreen(
             val on = tab == docTab
             val label = TextView(activity).apply {
                 text = tab.label; textSize = 17f; setTextColor(if (on) p.foreground else p.secondary); maxLines = 1
-                typeface = Typeface.create("sans-serif-medium", if (on) Typeface.BOLD else Typeface.NORMAL)
+                typeface = if (on) com.filemanager.app.UvFont.semibold else com.filemanager.app.UvFont.medium
             }
             val line = View(activity).apply { setBackgroundColor(if (on) p.foreground else 0x00000000); }
             docTabRow.addView(LinearLayout(activity).apply {
@@ -285,6 +297,8 @@ class BrowseScreen(
     private val recycler = RecyclerView(activity).apply {
         clipToPadding = false
         itemAnimator = null
+        setHasFixedSize(true)
+        setItemViewCacheSize(14)
         overScrollMode = View.OVER_SCROLL_NEVER
         addItemDecoration(RowDividers(activity) { listLike() })
         addItemDecoration(GroupHeaders(activity) { position -> groupLabel(position) })
@@ -353,6 +367,9 @@ class BrowseScreen(
         applyViewMode()
         // On a tablet the bars above the list line up with the centred list instead of sitting at the far edges of the screen.
         for (row in listOf<View>(normalRow, selectionRow, searchRow, crumbRow, scopeRow, infoRow)) WidthCap.install(view, row)
+        // The columns follow the width this screen really has (a navigation rail, a floating window or split screen take some of it), not the
+        // width of the display. The change is applied after the layout pass that reported it.
+        view.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ -> if (right - left > 0 && layoutKey() != appliedLayoutKey) view.post { onWindowResized() } }
         searchField.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -364,7 +381,7 @@ class BrowseScreen(
 
     fun onStart() { services.transfers.addListener(transferListener) }
     fun onStop() { services.transfers.removeListener(transferListener) }
-    fun onDestroy() { gen.invalidate(); searchToken.cancel(); io.shutdownNow(); countPool.shutdownNow(); prefetchPool.shutdownNow() }
+    fun onDestroy() { gen.invalidate(); searchToken.cancel(); openCancel?.cancel(); io.shutdownNow(); countPool.shutdownNow(); prefetchPool.shutdownNow(); openPool.shutdownNow(); liveCheckPool.shutdownNow() }
 
     fun setInsets(top: Int, bottom: Int) {
         topInset = top; bottomInset = bottom
@@ -377,8 +394,9 @@ class BrowseScreen(
     // ---- Opening places ------------------------------------------------------------------------------
 
     /** Shows a folder of [storageId]; null [itemId] is the root of that location. */
-    fun openFolder(storageId: String, itemId: String? = null, viaStorages: Boolean = false) {
-        val provider = registry.get(storageId) ?: return
+    fun openFolder(storageId: String, itemId: String? = null, viaStorages: Boolean = false): Boolean {
+        val provider = registry.get(storageId)
+        if (provider == null) { Diag.log("browse", "asked to open a storage that is not there"); return false }
         category = null
         storagesOpen = false
         fromStorages = viaStorages
@@ -387,6 +405,7 @@ class BrowseScreen(
         resetTransient()
         updateNav()
         load()
+        return true
     }
 
     /** The list of every storage (this phone, SD card, Common Storage, Drive, paired devices): the first screen of the Browse tab. */
@@ -502,6 +521,8 @@ class BrowseScreen(
                 if (!gen.isCurrent(token)) return@post
                 applyResult(result)
                 if (result is Loaded && result.uncounted.isNotEmpty()) pid?.let { registry.get(it) }?.let { countFolders(it, result.uncounted, token) }
+                if (result is Loaded && result.revalidate != null && cat != null) revalidateCategory(cat, token, result.revalidate, sort, hidden, album, asList)
+                if (result is Loaded && result.liveCheck && pid != null) registry.get(pid)?.let { checkFolderLive(it, fid ?: it.rootId, token, sort, hidden) }
             }
         }
     }
@@ -516,16 +537,56 @@ class BrowseScreen(
         }
         val remote = provider.kind == LocationKind.DEVICE || provider.kind == LocationKind.DRIVE
         if (!remote) return listLive(provider, fid, sort, hidden, now)
-        // A paired phone or a Drive account: remember every folder that was listed, and show that copy when the location cannot be reached.
-        return try {
-            listLive(provider, fid, sort, hidden, now)
-        } catch (e: StorageException) {
-            val usable = e.kind == StorageException.Kind.OFFLINE || e.kind == StorageException.Kind.IO ||
-                (e.kind == StorageException.Kind.DENIED && provider.kind == LocationKind.DEVICE)
-            val saved = if (usable) services.listings.get(pid, fid) else null
-            if (saved == null) throw e
-            Diag.log("browse", "${provider.label}: showing the saved view of a folder (${e.kind})")
-            savedView(provider, saved, e, sort, hidden, now)
+        // A paired phone or a Drive account: the folder as it was last seen is shown at once, and the device is asked again in the background
+        // (see checkFolderLive). That way a folder opens without waiting for the network, and a device that has gone away cannot make this
+        // screen wait for its answer.
+        savedListing(pid, fid)?.let { return fromSaved(provider, it, sort, hidden, now) }
+        return listLive(provider, fid, sort, hidden, now)
+    }
+
+    /**
+     * What is known about a folder of another device or of Drive without asking it: the saved view of the last visit or the listing kept with
+     * an offline copy, whichever is newer. The offline listings are never trimmed, so a folder saved offline can always be opened.
+     */
+    private fun savedListing(pid: String, fid: String): com.filemanager.app.storage.CachedListing? {
+        val a = services.listings.get(pid, fid)
+        val b = services.offline.listings.get(pid, fid)
+        return when { a == null -> b; b == null -> a; a.savedAt >= b.savedAt -> a; else -> b }
+    }
+
+    /** [items] with "available offline" marked where a copy is kept on this phone (only for another device or Drive). */
+    private fun withOffline(provider: StorageProvider, chain: List<StorageItem>, items: List<StorageItem>): List<StorageItem> =
+        if (provider.kind == LocationKind.DEVICE || provider.kind == LocationKind.DRIVE) services.offline.decorate(provider.id, chain.map { it.itemId }, items) else items
+
+    /** A saved listing shown as a normal folder (no "can't be reached" notice); its live copy is fetched next. */
+    private fun fromSaved(provider: StorageProvider, saved: com.filemanager.app.storage.CachedListing, sort: SortSpec, hidden: Boolean, now: Long): Loaded {
+        val items = ItemFilter.visible(withOffline(provider, saved.chain, saved.items), hidden).sortedWith(sort.comparator())
+        val entries = items.map { Entry(it, PathUtil.subtitle(it, -1, now) + stateNote(it)) }
+        return Loaded(entries, saved.chain, false, null, liveCheck = true)
+    }
+
+    /**
+     * Asks the device (or Drive) for the folder that is already on screen from its saved copy. A changed folder replaces the copy; one that
+     * could not be reached keeps the saved copy and says so, exactly as before.
+     */
+    private fun checkFolderLive(provider: StorageProvider, fid: String, token: Int, sort: SortSpec, hidden: Boolean) {
+        liveCheckPool.execute {
+            if (!gen.isCurrent(token)) return@execute
+            val now = System.currentTimeMillis()
+            val result: Loaded? = try {
+                listLive(provider, fid, sort, hidden, now)
+            } catch (e: StorageException) {
+                val usable = e.kind == StorageException.Kind.OFFLINE || e.kind == StorageException.Kind.IO ||
+                    (e.kind == StorageException.Kind.DENIED && provider.kind == LocationKind.DEVICE)
+                val saved = if (usable) savedListing(provider.id, fid) else null
+                if (saved != null) { Diag.log("browse", "${provider.label}: showing the saved view of a folder (${e.kind})"); savedView(provider, saved, e, sort, hidden, now) }
+                else { services.main.post { if (gen.isCurrent(token)) applyResult(e) }; null }
+            } catch (e: Exception) { Diag.log("browse", "${provider.label}: a folder could not be checked", e); null }
+            if (result != null) services.main.post {
+                if (!gen.isCurrent(token) || activity.isFinishing) return@post
+                applyResult(result)
+                if (result.uncounted.isNotEmpty()) countFolders(provider, result.uncounted, token)
+            }
         }
     }
 
@@ -534,7 +595,8 @@ class BrowseScreen(
         val mode = if (local) AccessProbe.mode(activity) else null
         if (mode == AccessMode.NONE) throw StorageException(StorageException.Kind.DENIED, "Access to files hasn't been allowed")
         val all = provider.listChildren(fid)
-        val items = ItemFilter.visible(all, hidden).sortedWith(sort.comparator())
+        val chain = provider.pathChain(fid)
+        val items = ItemFilter.visible(withOffline(provider, chain, all), hidden).sortedWith(sort.comparator())
         // The first screenful of folders is counted before the list is shown; counting every folder of a big folder on an SD card made the
         // whole list wait. The rest are counted afterwards (see countFolders) and appear a moment later.
         var counted = 0
@@ -544,8 +606,8 @@ class BrowseScreen(
             val count = if (countNow) { counted++; provider.childCount(item.itemId) } else -1
             Entry(item, PathUtil.subtitle(item, count, now) + stateNote(item)).also { if (item.isDirectory && !countNow && uncounted.size < FOLDER_COUNTS_AFTER) uncounted += it }
         }
-        val chain = provider.pathChain(fid)
-        val caps = provider.getItem(fid)?.capabilities ?: Capabilities.NONE
+        // A paired device is read-only by design, so what it may do is known without asking it (one round trip fewer for every folder).
+        val caps = if (provider.kind == LocationKind.DEVICE) Capabilities.READ_ONLY else provider.getItem(fid)?.capabilities ?: Capabilities.NONE
         if (provider.kind == LocationKind.DEVICE || provider.kind == LocationKind.DRIVE) {
             services.listings.put(provider.id, fid, chain, all)
             if (provider.kind == LocationKind.DEVICE && pending == null) prefetchFolders(provider, all)
@@ -575,11 +637,13 @@ class BrowseScreen(
      * opens normally; the others show their name but say what they need. Nothing here can be changed.
      */
     private fun savedView(provider: StorageProvider, saved: com.filemanager.app.storage.CachedListing, why: StorageException, sort: SortSpec, hidden: Boolean, now: Long): Loaded {
-        val items = ItemFilter.visible(saved.items, hidden).sortedWith(sort.comparator())
+        val items = ItemFilter.visible(withOffline(provider, saved.chain, saved.items), hidden).sortedWith(sort.comparator())
         val entries = items.map { item ->
-            val kept = !item.isDirectory && (item.offlineState == com.filemanager.app.storage.OfflineState.PINNED || OpenCache.cachedCopy(activity, provider.id, item) != null)
+            val saved = item.offlineState == com.filemanager.app.storage.OfflineState.PINNED
+            val kept = !item.isDirectory && (saved || OpenCache.cachedCopy(activity, provider.id, item) != null)
             val note = when {
-                item.isDirectory -> ""
+                item.isDirectory -> if (saved) " | Available offline" else ""
+                saved -> " | Available offline"
                 kept -> " | On this phone"
                 else -> " | Needs ${provider.label}"
             }
@@ -635,7 +699,7 @@ class BrowseScreen(
             val note = when (provider.kind) {
                 LocationKind.PHONE, LocationKind.REMOVABLE -> (sizes[provider.id] ?: services.space.known(provider.id))?.takeIf { it.total > 0 }?.let { "${PathUtil.formatCapacity(it.free)} free of ${PathUtil.formatCapacity(it.total)}" } ?: "Storage"
                 LocationKind.COMMON -> "Shared between your devices"
-                LocationKind.DRIVE -> "Google account"
+                LocationKind.DRIVE -> "Google Drive"
                 LocationKind.DEVICE -> when (hub?.linkState((provider as? com.filemanager.app.device.RemoteDeviceProvider)?.device?.deviceId.orEmpty())) {
                     com.filemanager.app.device.LinkState.CONNECTED -> "Paired device | Connected"
                     com.filemanager.app.device.LinkState.UNREACHABLE -> "Paired device | Not reachable, saved folders available"
@@ -668,20 +732,47 @@ class BrowseScreen(
     private fun loadCategory(c: Category, sort: SortSpec, hidden: Boolean, now: Long, album: String?, asList: Boolean): Loaded {
         val mode = AccessProbe.mode(activity)
         if (!com.filemanager.app.storage.AccessPolicy.canList(c, mode)) throw StorageException(StorageException.Kind.DENIED, "Access to files hasn't been allowed")
-        // This device's own files, from its media index: every storage of this device (phone, SD card, USB), never another device.
-        val items = ItemFilter.visible(services.categories.list(c, sort), hidden).sortedWith(sort.comparator())
+        // This device's own files, from the saved index of its media list: every storage of this device (phone, SD card, USB), never another device.
+        // The saved list is shown at once; the real one is read again in the background and replaces it if anything changed (see revalidateCategory).
+        val saved = services.categoryIndex.peek(c.id)?.takeIf { it.items.isNotEmpty() }
+        if (saved == null) {
+            val fresh = services.refreshCategory(c).first
+            return buildCategory(fresh.items, c, sort, hidden, now, album, asList, mode)
+        }
+        val check = if (services.categoryNeedsCheck(saved)) saved.signature else null
+        return buildCategory(saved.items, c, sort, hidden, now, album, asList, mode, check)
+    }
+
+    private fun buildCategory(raw: List<StorageItem>, c: Category, sort: SortSpec, hidden: Boolean, now: Long, album: String?, asList: Boolean, mode: AccessMode, revalidate: Long? = null): Loaded {
+        val items = ItemFilter.visible(raw, hidden).sortedWith(sort.comparator())
         if (c == Category.IMAGES && album == null) {
             val albums = com.filemanager.app.storage.Albums.group(items)
             val cards = albums.map { a ->
                 Entry(StorageItem(storageId = a.cover.storageId, itemId = a.folder, parentId = null, name = a.name, isDirectory = true, sourceLabel = a.cover.sourceLabel), a.count.toString(), album = a)
             }
-            return Loaded(cards, emptyList(), false, mode)
+            return Loaded(cards, emptyList(), false, mode, revalidate = revalidate)
         }
         val scoped = if (c == Category.IMAGES && album != null) com.filemanager.app.storage.Albums.inFolder(items, album) else items
         val grid = Categories.isVisual(c) && !asList
         // A list row reads "8.0 MB | 6 February 2025", as in the system Files app; a picture grid has no text under the pictures.
         val entries = scoped.map { Entry(it, if (grid) "" else PathUtil.subtitle(it, -1, now)) }
-        return Loaded(entries, emptyList(), false, mode)
+        return Loaded(entries, emptyList(), false, mode, revalidate = revalidate)
+    }
+
+    /**
+     * The list on screen came from the saved index. Read the media list again (checking that each file is still there) on the quiet thread
+     * and, only if it differs from what was shown, replace the list. Nothing happens on screen when nothing changed.
+     */
+    private fun revalidateCategory(c: Category, token: Int, shownSignature: Long, sort: SortSpec, hidden: Boolean, album: String?, asList: Boolean) {
+        countPool.execute {
+            try {
+                if (!gen.isCurrent(token)) return@execute
+                val (fresh, changed) = services.refreshCategory(c, verify = true)
+                if (!changed && fresh.signature == shownSignature) return@execute
+                val loaded = buildCategory(fresh.items, c, sort, hidden, System.currentTimeMillis(), album, asList, AccessProbe.mode(activity))
+                services.main.post { if (gen.isCurrent(token) && !activity.isFinishing) applyResult(loaded) }
+            } catch (e: Exception) { Diag.log("browse", "${c.id}: the list could not be checked again", e) }
+        }
     }
 
     private fun applyResult(result: Any) {
@@ -994,6 +1085,18 @@ class BrowseScreen(
             if (index >= 0) ViewerOpenCoordinator.openLocal(activity, files, index) { toast(it) }
             return
         }
+        // A file that was saved offline opens from this phone with or without a connection, together with the other saved files of its folder.
+        if (provider.kind == LocationKind.DEVICE || provider.kind == LocationKind.DRIVE) {
+            val store = services.offline
+            fun copyOf(i: StorageItem): java.io.File? = if (savedAt > 0) store.fileFor(provider.id, i.itemId) else store.currentFor(provider.id, i)
+            val mine = copyOf(entry.item)
+            if (mine != null) {
+                val files = shown.filter { !it.item.isDirectory && it.item.storageId == entry.item.storageId }.mapNotNull { copyOf(it.item) }
+                val index = files.indexOfFirst { it.path == mine.path }
+                ViewerOpenCoordinator.openLocal(activity, files.ifEmpty { listOf(mine) }, index.coerceAtLeast(0)) { toast(it) }
+                return
+            }
+        }
         if (entry.unavailable) return toast("Connect to ${provider.label} to open this file")
         // A file of a saved view that was opened before is still on this phone.
         if (savedAt > 0) OpenCache.cachedCopy(activity, provider.id, entry.item)?.let { copy -> ViewerOpenCoordinator.openLocal(activity, listOf(copy), 0) { toast(it) }; return }
@@ -1003,32 +1106,53 @@ class BrowseScreen(
             StreamOpen.open(activity, services, provider, shown.map { it.item }.filter { it.storageId == entry.item.storageId }, entry.item) { toast(it) }
             return
         }
+        // A picture of another phone or of Drive opens with the other pictures of its folder, to swipe through like on this phone.
+        if (savedAt == 0L && FileClassifier.byName(entry.item.name) == FileType.IMAGE && (provider.kind == LocationKind.DEVICE || provider.kind == LocationKind.DRIVE)) {
+            val pictures = shown.map { it.item }.filter { !it.isDirectory && it.storageId == entry.item.storageId && FileClassifier.byName(it.name) == FileType.IMAGE }
+            val at = pictures.indexOfFirst { it.itemId == entry.item.itemId }
+            if (at >= 0 && pictures.size > 1) { downloadAndOpen(provider, entry.item, pictures, at); return }
+        }
         downloadAndOpen(provider, entry.item)
     }
 
-    /** Copies a file that cannot be streamed to this phone, with progress and a Cancel button for a big one, then opens the copy. */
-    private fun downloadAndOpen(provider: StorageProvider, item: StorageItem) {
-        val cancel = CancelToken()
-        val big = item.size > 4L * 1024 * 1024
-        if (big) showProgress("Downloading \"${item.name}\"…", cancel) else toast("Opening…")
+    /**
+     * Copies a file that cannot be streamed to this phone, then opens the copy. The progress and a Cancel button show at once (not only for
+     * a big file: a small one over a slow Wi-Fi looked like nothing was happening). The copy runs on [openPool], so folders keep loading
+     * and the screen keeps answering while it runs. For a picture with neighbours ([pictures], opened at [at]) the viewer is given the whole
+     * folder: the chosen one is ready when it opens and the rest are fetched when the viewer reaches them.
+     */
+    private fun downloadAndOpen(provider: StorageProvider, item: StorageItem, pictures: List<StorageItem> = emptyList(), at: Int = 0) {
+        openCancel?.cancel()
+        val cancel = CancelToken().also { openCancel = it }
+        val tiny = item.size in 0..(128 * 1024)
+        if (tiny) toast("Opening…") else showProgress("Downloading \"${item.name}\"…", cancel)
         var lastTick = 0L
-        io.execute {
+        openPool.execute {
             try {
                 val local = OpenCache.materialize(activity, provider, item, cancel) { done ->
                     val now = System.currentTimeMillis()
-                    if (big && item.size > 0 && now - lastTick > 300) {
+                    if (!tiny && item.size > 0 && now - lastTick > 250) {
                         lastTick = now
                         services.main.post { if (!cancel.cancelled) bannerText.text = "Downloading \"${item.name}\"… ${(done * 100 / item.size).toInt().coerceIn(0, 100)}%" }
                     }
                 }
-                services.main.post {
-                    if (big) hideProgress()
-                    if (!activity.isFinishing) ViewerOpenCoordinator.openLocal(activity, listOf(local), 0) { toast(it) }
+                if (pictures.size > 1) {
+                    val (from, to) = com.filemanager.app.CollectionPolicy.window(pictures.size, at)
+                    val group = pictures.subList(from, to)
+                    val uris = group.map { RemoteContentProvider.uriFor(activity, it) }
+                    val intent = com.filemanager.app.ViewerRouter.forwardCollectionIntent(activity, uris, group.indexOfFirst { it.itemId == item.itemId }.coerceAtLeast(0), FileType.IMAGE)
+                    services.main.post {
+                        if (!tiny) hideProgress()
+                        if (!activity.isFinishing && !cancel.cancelled) try { activity.startActivity(intent) } catch (_: Exception) { toast("Couldn't open this file") }
+                    }
+                } else services.main.post {
+                    if (!tiny) hideProgress()
+                    if (!activity.isFinishing && !cancel.cancelled) ViewerOpenCoordinator.openLocal(activity, listOf(local), 0) { toast(it) }
                 }
             } catch (e: StorageException) {
-                services.main.post { if (big) hideProgress(); if (e.kind != StorageException.Kind.CANCELLED) toast(e.message ?: "Couldn't open this file") }
+                services.main.post { if (!tiny) hideProgress(); if (e.kind != StorageException.Kind.CANCELLED) toast(e.message ?: "Couldn't open this file") }
             } catch (e: Exception) {
-                services.main.post { if (big) hideProgress(); toast(e.message ?: "Couldn't open this file") }
+                services.main.post { if (!tiny) hideProgress(); toast(e.message ?: "Couldn't open this file") }
             }
         }
     }
@@ -1056,12 +1180,15 @@ class BrowseScreen(
         if (key != appliedLayoutKey) applyViewMode()
     }
 
-    private fun layoutKey() = "${activity.resources.displayMetrics.widthPixels}/${viewMode()}/${albumGrid()}/${mediaGrid()}"
+    /** The width this screen has right now, in pixels (before it is first laid out: the window's). */
+    private fun screenWidthPx(): Int = view.width.takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels
+
+    private fun layoutKey() = "${screenWidthPx()}/${viewMode()}/${albumGrid()}/${mediaGrid()}"
 
     private fun applyViewMode() {
         appliedLayoutKey = layoutKey()
         val metrics = activity.resources.displayMetrics
-        val widthPx = metrics.widthPixels
+        val widthPx = screenWidthPx()
         val media = mediaGrid()
         val albums = albumGrid()
         // On a tablet the list is a centred column instead of rows a thousand dp wide.
@@ -1070,9 +1197,9 @@ class BrowseScreen(
         val contentDp = ((widthPx - 2 * side) / metrics.density).toInt()
         when {
             // Photos albums: three to a row on a phone. Pictures and videos: four to a row on a phone, more on a wider window.
-            albums -> recycler.layoutManager = GridLayoutManager(activity, (contentDp / 110).coerceIn(3, 6))
-            media -> recycler.layoutManager = GridLayoutManager(activity, (contentDp / 88).coerceIn(4, 10))
-            viewMode() == ViewMode.GRID -> recycler.layoutManager = GridLayoutManager(activity, (contentDp / 112).coerceIn(3, 8))
+            albums -> recycler.layoutManager = GridLayoutManager(activity, (contentDp / 104).coerceIn(3, 7))
+            media -> recycler.layoutManager = GridLayoutManager(activity, (contentDp / 80).coerceIn(4, 12))
+            viewMode() == ViewMode.GRID -> recycler.layoutManager = GridLayoutManager(activity, (contentDp / 100).coerceIn(3, 9))
             else -> recycler.layoutManager = LinearLayoutManager(activity)
         }
         gridInset = if (albums) dp(10) else if (media) dp(1) else if (viewMode() == ViewMode.GRID) dp(8) else 0
@@ -1097,6 +1224,12 @@ class BrowseScreen(
             }
             else -> {
                 rows += MenuAction("select", "Select", R.drawable.ic_select_all, MenuGroup.FILE) { if (shown.isNotEmpty()) { selecting = true; adapter.notifyDataSetChanged(); renderHeader() } }
+                // The folder on screen can be kept on this phone as a whole (another device or Drive only).
+                if (category == null && !searching && chain.isNotEmpty()) {
+                    val here = chain.last()
+                    rows += SelectionActions.offlineRows(activity, services, listOf(here), { load() }, chain.dropLast(1).map { it.itemId })
+                        .map { r -> MenuAction(r.id, if (r.id == "offline_save") "Save this folder offline" else r.title, r.iconRes, r.group, r.subtitle, r.enabled, r.destructive, r.onClick) }
+                }
                 rows += MenuAction("sort", "Sort by", R.drawable.ic_sort, MenuGroup.FILE) { FmDialogs.sort(activity, effectiveSort()) { spec -> setSort(spec) } }
                 if (!albumGrid()) rows += MenuAction("view", if (grid) "List view" else "Grid view", if (grid) R.drawable.ic_list else R.drawable.ic_grid, MenuGroup.VIEWER) { toggleView() }
                 rows += MenuAction("hidden", if (settings.showHidden) "Hide hidden files" else "Show hidden files", R.drawable.ic_visibility, MenuGroup.VIEWER) {
@@ -1240,8 +1373,9 @@ class BrowseScreen(
         if (openWithFile != null) {
             rows += MenuAction("open_with", "Open with", R.drawable.ic_open, MenuGroup.FILE) { FmShare.openWith(activity, openWithFile); clearSelection() }
         }
-        rows += extraSelectionActions(items)
-        ViewerUi.showMenu(activity, selectBar, rows)
+        rows += extraSelectionActions(items, chain.map { it.itemId })
+        // Opens above the More button of the bar (never below it, where there is no room), clear of the whole bar.
+        ViewerUi.showMenu(activity, selectBar.findViewWithTag<View>("More") ?: selectBar, rows, clear = selectBar)
     }
 
     // ---- Delete ----------------------------------------------------------------------------------------

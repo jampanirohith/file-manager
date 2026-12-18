@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The one typeface of the app: Plus Jakarta Sans (SIL Open Font License 1.1, see NOTICES). Android picks the weight a view asks for. -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android">
+    <font android:fontStyle="normal" android:fontWeight="300" android:font="@font/uv_sans_light" />
+    <font android:fontStyle="normal" android:fontWeight="400" android:font="@font/uv_sans_regular" />
+    <font android:fontStyle="normal" android:fontWeight="500" android:font="@font/uv_sans_medium" />
+    <font android:fontStyle="normal" android:fontWeight="600" android:font="@font/uv_sans_semibold" />
+    <font android:fontStyle="normal" android:fontWeight="700" android:font="@font/uv_sans_bold" />
+</font-family>

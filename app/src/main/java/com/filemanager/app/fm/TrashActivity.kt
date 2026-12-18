@@ -52,7 +52,7 @@ class TrashActivity : AppCompatActivity() {
             setPadding(dp(4), 0, dp(4), 0)
             addView(back)
             addView(TextView(this@TrashActivity).apply {
-                text = "Recently deleted"; textSize = 22f; setTextColor(p.foreground); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                text = "Recently deleted"; textSize = 22f; setTextColor(p.foreground); typeface = com.filemanager.app.UvFont.medium
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
             addView(moreButton)
         }
@@ -63,8 +63,7 @@ class TrashActivity : AppCompatActivity() {
         adapter = Adapter()
         val list = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@TrashActivity); adapter = this@TrashActivity.adapter
-            val side = WidthCap.side(resources.displayMetrics.widthPixels, dp(WidthCap.MAX_DP))
-            clipToPadding = false; setPadding(side, 0, side, dp(16)); overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false; setPadding(0, 0, 0, dp(16)); overScrollMode = View.OVER_SCROLL_NEVER
         }
         empty = StateView(this)
         val content = FrameLayout(this).apply {
@@ -79,6 +78,8 @@ class TrashActivity : AppCompatActivity() {
             addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         setContentView(root)
+        // The list is centred at a readable width of the window it is actually in (floating, split or landscape), not of the screen.
+        WidthCap.install(root, list)
         ViewerUi.padForSystemBars(root)
         BackPolicy.install(this)
     }

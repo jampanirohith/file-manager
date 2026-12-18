@@ -77,7 +77,7 @@ object FileIcons {
 class PageIcon(context: Context, @ColorInt private val color: Int, private val label: String?, private val glyph: Drawable?) : Drawable() {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; this.color = this@PageIcon.color }
     private val fold = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; this.color = Color.WHITE; alpha = 0xC8 }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE; typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); textAlign = Paint.Align.CENTER }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE; typeface = com.filemanager.app.UvFont.semibold; textAlign = Paint.Align.CENTER }
     private val path = Path()
     private val foldPath = Path()
     private val dim = ViewerUtils.dp(context, 1).toFloat()

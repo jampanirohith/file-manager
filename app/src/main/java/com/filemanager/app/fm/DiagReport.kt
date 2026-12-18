@@ -29,7 +29,7 @@ object DiagReport {
         appendLine()
         appendLine("Google Drive")
         appendLine("  package name: ${context.packageName}")
-        val sha = DriveHelp.sha1(context)
+        val sha = SigningInfo.sha1(context)
         appendLine("  signing key SHA-1: " + if (sha.isEmpty()) "unknown" else sha.joinToString(" , "))
         appendLine("  accounts added: ${services.drive.emails().size}")
         appendLine()

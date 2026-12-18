@@ -47,9 +47,8 @@ object ViewerOpenCoordinator {
         val same = files.filter { FileClassifier.byName(it.name) == type }
         val at = same.indexOf(files[start])
         if (at < 0) return listOf(files[start]) to 0
-        if (same.size <= max) return same to at
-        val from = (at - max / 2).coerceIn(0, same.size - max)
-        return same.subList(from, from + max) to (at - from)
+        val (from, to) = CollectionPolicy.window(same.size, at, max)
+        return same.subList(from, to) to (at - from)
     }
 
     /**

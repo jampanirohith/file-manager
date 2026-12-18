@@ -42,6 +42,11 @@ class FileManagerActivity : AppCompatActivity() {
     private lateinit var body: FrameLayout
     private lateinit var homeItem: NavItem
     private lateinit var browseItem: NavItem
+    /** The same two destinations as a vertical rail on the left of a wide window (a tablet, a phone on its side), where a full-width bottom bar looks stretched. */
+    private lateinit var rail: LinearLayout
+    private lateinit var railHome: NavItem
+    private lateinit var railBrowse: NavItem
+    private lateinit var rootView: View
     private var tab = Tab.HOME
     private var navWanted = true
     private var imeVisible = false
@@ -64,7 +69,15 @@ class FileManagerActivity : AppCompatActivity() {
         LocalNetwork.ensure(this, { afterNetwork = block; networkPermission.launch(LocalNetwork.PERMISSION) }, block)
     }
 
-    private fun go(storageId: String) { showBrowse(); browse.openFolder(storageId) }
+    /**
+     * Opens a storage from a Home card. Browse is shown only when the storage was really opened: if it is not there (a card that was drawn
+     * a moment before the storage went away) Browse used to appear with whatever it showed last, which looked like "another storage opened".
+     */
+    private fun go(storageId: String) {
+        if (services.registry.get(storageId) == null) { Toast.makeText(this, "That storage isn't available right now", Toast.LENGTH_SHORT).show(); return }
+        showBrowse()               // first: Browse hides or shows its bottom bar for the place that is opened next
+        browse.openFolder(storageId)
+    }
 
     private val extraActions = object : ExtraCards.Actions {
         override fun addDevice() = withNetwork { startActivity(Intent(this@FileManagerActivity, PairActivity::class.java)) }
@@ -90,7 +103,7 @@ class FileManagerActivity : AppCompatActivity() {
         }
     }
 
-    private class NavItem(val root: LinearLayout, val icon: ImageView, val label: TextView)
+    private class NavItem(val root: LinearLayout, val icon: ImageView, val label: TextView, val pill: View)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,7 +125,7 @@ class FileManagerActivity : AppCompatActivity() {
 
         home = HomeScreen(this, services, object : HomeScreen.Host {
             override fun openCategory(c: Category) { showBrowse(); browse.openCategory(c) }
-            override fun openLocation(storageId: String) { showBrowse(); browse.openFolder(storageId) }
+            override fun openLocation(storageId: String) { go(storageId) }
             override fun openSearch() { showBrowse(); browse.openStorages(); browse.startSearch() }
             override fun openSettings() { startActivity(Intent(this@FileManagerActivity, SettingsActivity::class.java)) }
             override fun openTrash() { startActivity(Intent(this@FileManagerActivity, TrashActivity::class.java)) }
@@ -129,18 +142,34 @@ class FileManagerActivity : AppCompatActivity() {
             override fun addStorage() { AddStorageDialog.show(this@FileManagerActivity, services, extraActions) }
         })
 
-        browse.extraSelectionActions = { items -> SelectionActions.build(this, services, items) { browse.clearSelection() } }
+        browse.extraSelectionActions = { items, chainIds -> SelectionActions.build(this, services, items, { browse.clearSelection() }, chainIds) }
 
         body = FrameLayout(this).apply {
             addView(home.view, FrameLayout.LayoutParams(-1, -1))
             addView(browse.view, FrameLayout.LayoutParams(-1, -1))
         }
-        val root = LinearLayout(this).apply {
+        railHome = navItem("Home", R.drawable.ic_home) { showHome() }
+        railBrowse = navItem("Browse", R.drawable.ic_folder) { showBrowse(); browse.openStorages() }
+        rail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(p.background)
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(getColor(R.color.uv_nav_bar))
+            visibility = View.GONE
+            addView(railHome.root, LinearLayout.LayoutParams(-1, ViewerUtils.dp(this@FileManagerActivity, 72)))
+            addView(railBrowse.root, LinearLayout.LayoutParams(-1, ViewerUtils.dp(this@FileManagerActivity, 72)))
+        }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(nav, LinearLayout.LayoutParams(-1, -2))
         }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(p.background)
+            addView(rail, LinearLayout.LayoutParams(ViewerUtils.dp(this@FileManagerActivity, 88), -1))
+            addView(column, LinearLayout.LayoutParams(0, -1, 1f))
+        }
+        rootView = root
         setContentView(root)
         installInsets(root)
 
@@ -172,18 +201,30 @@ class FileManagerActivity : AppCompatActivity() {
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             imeVisible = ime.bottom > bars.bottom
             barInset = bars.bottom
-            v.setPadding(bars.left, 0, bars.right, if (imeVisible) ime.bottom else 0)
+            val wide = isWide()
+            // With the rail the content has no bottom bar to carry the gesture-bar inset, so the whole window keeps clear of it.
+            v.setPadding(bars.left, 0, bars.right, if (imeVisible) ime.bottom else if (wide) bars.bottom else 0)
+            rail.setPadding(0, bars.top + ViewerUtils.dp(this, 16), 0, 0)
             home.setInsets(bars.top)
-            browse.setInsets(bars.top, if (imeVisible) 0 else bars.bottom)
+            browse.setInsets(bars.top, if (imeVisible || wide) 0 else bars.bottom)
             applyNav()
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(root)
     }
 
+    /** A window at least this wide (dp) gets the rail on its left instead of the bottom bar. */
+    private fun isWide(): Boolean {
+        val c = resources.configuration
+        // A tablet, or any wide-and-short window (a phone on its side, a floating window): a bottom bar would eat the little height there is.
+        return c.screenWidthDp >= RAIL_MIN_DP || (c.screenWidthDp > c.screenHeightDp && c.screenWidthDp >= RAIL_SHORT_MIN_DP)
+    }
+
     private fun applyNav() {
-        if (!::nav.isInitialized) return
-        val show = navWanted && !imeVisible
+        if (!::nav.isInitialized || !::rail.isInitialized) return
+        val wide = isWide()
+        rail.visibility = if (wide) View.VISIBLE else View.GONE
+        val show = !wide && navWanted && !imeVisible
         nav.visibility = if (show) View.VISIBLE else View.GONE
         nav.setPadding(0, 0, 0, barInset)
         // With the bar hidden (selection, paste) the content runs to the bottom edge and Browse pads its own action bars.
@@ -195,6 +236,10 @@ class FileManagerActivity : AppCompatActivity() {
         val p = UvPalette.from(this)
         val image = ImageView(this).apply { setImageDrawable(ViewerUi.icon(this@FileManagerActivity, icon, p.tertiary)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         val text = TextView(this).apply { this.text = label; textSize = 12f; setTextColor(getColor(R.color.uv_nav_inactive)); gravity = Gravity.CENTER }
+        // The icon sits in a soft pill that shows which destination is open (bar and rail alike), so the active tab reads at a glance.
+        val pill = FrameLayout(this).apply {
+            addView(image, FrameLayout.LayoutParams(ViewerUtils.dp(this@FileManagerActivity, 24), ViewerUtils.dp(this@FileManagerActivity, 24), Gravity.CENTER))
+        }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -202,10 +247,10 @@ class FileManagerActivity : AppCompatActivity() {
             contentDescription = label
             background = ViewerUi.ripple(this@FileManagerActivity, null, 0)
             setOnClickListener { onClick() }
-            addView(image, LinearLayout.LayoutParams(ViewerUtils.dp(this@FileManagerActivity, 24), ViewerUtils.dp(this@FileManagerActivity, 24)))
+            addView(pill, LinearLayout.LayoutParams(ViewerUtils.dp(this@FileManagerActivity, 56), ViewerUtils.dp(this@FileManagerActivity, 30)))
             addView(text, LinearLayout.LayoutParams(-2, -2).apply { topMargin = ViewerUtils.dp(this@FileManagerActivity, 3) })
         }
-        return NavItem(box, image, text)
+        return NavItem(box, image, text, pill)
     }
 
     private fun selectTab(t: Tab) {
@@ -216,10 +261,17 @@ class FileManagerActivity : AppCompatActivity() {
         fun paint(item: NavItem, icon: Int, active: Boolean) {
             item.icon.setImageDrawable(ViewerUi.icon(this, icon, if (active) p.foreground else getColor(R.color.uv_nav_inactive)))
             item.label.setTextColor(if (active) p.foreground else getColor(R.color.uv_nav_inactive))
+            item.label.typeface = if (active) com.filemanager.app.UvFont.semibold else com.filemanager.app.UvFont.medium
+            item.pill.background = if (active) android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = ViewerUtils.dp(this@FileManagerActivity, 15).toFloat()
+                setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(p.foreground, 0x26))
+            } else null
             item.root.isSelected = active
         }
         paint(homeItem, R.drawable.ic_home, t == Tab.HOME)
         paint(browseItem, R.drawable.ic_folder, t == Tab.BROWSE)
+        paint(railHome, R.drawable.ic_home, t == Tab.HOME)
+        paint(railBrowse, R.drawable.ic_folder, t == Tab.BROWSE)
         if (t == Tab.HOME) { navWanted = true; applyNav(); home.refresh() }
     }
 
@@ -300,6 +352,7 @@ class FileManagerActivity : AppCompatActivity() {
         lastMode = AccessProbe.mode(this)
         if (before != null && before != lastMode) browse.onAccessChanged()
         services.refreshLocationsAsync()                          // off the main thread, and only when Android said a storage came or went
+        services.warmUpSoon()                                     // lists, thumbnails and device folders get ready while Home is showing
         services.inBackground { services.ensureHub().start() }   // picks up all-files access that was just allowed (Common Storage needs it)
         extra.refresh()
         if (tab == Tab.HOME) home.refresh()
@@ -316,6 +369,8 @@ class FileManagerActivity : AppCompatActivity() {
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         com.filemanager.app.FontScale.apply(this)
+        applyNav()
+        ViewCompat.requestApplyInsets(rootView)
         browse.onWindowResized()
     }
 
@@ -331,5 +386,5 @@ class FileManagerActivity : AppCompatActivity() {
         selectTab(if (t == Tab.BROWSE && browse.hasPlace()) Tab.BROWSE else Tab.HOME)
     }
 
-    private companion object { const val KEY_TAB = "fm.tab" }
+    private companion object { const val KEY_TAB = "fm.tab"; const val RAIL_MIN_DP = 720; const val RAIL_SHORT_MIN_DP = 540 }
 }

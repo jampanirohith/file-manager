@@ -183,7 +183,18 @@ class ZoomImageView @JvmOverloads constructor(
     override fun setImageDrawable(drawable: Drawable?) {
         clearDetail()
         super.setImageDrawable(drawable)
-        post { resetZoom(false) }
+        // Fit straight away when the view already has a size, so the first frame is never drawn with a stale matrix.
+        if (width > 0 && height > 0) resetZoom(false) else post { resetZoom(false) }
+    }
+
+    /**
+     * Swaps in a sharper version of the same picture (same shape, more pixels) without touching the zoom or the pan, so a page that
+     * first showed a quick preview can upgrade to the full decode while the finger is already pinching.
+     */
+    fun replaceDrawable(drawable: Drawable) {
+        clearDetail()
+        super.setImageDrawable(drawable)
+        if (width > 0 && height > 0) { fitBaseMatrix(); applyMatrix() } else post { resetZoom(false) }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -281,7 +292,8 @@ class ZoomImageView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w > 0 && h > 0) post { resetZoom(false) }
+        // Synchronous on purpose: this runs inside layout, before the first draw, so a new page never flashes at the wrong size.
+        if (w > 0 && h > 0) resetZoom(false)
     }
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop

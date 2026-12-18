@@ -98,7 +98,7 @@ class FileManager34Test {
 
     @Test fun homeShowsSixCategoriesInTwoFullRowsOfThree() {
         val home = source("fm/HomeScreen.kt")
-        assertTrue(home.contains("const val COLUMNS = 3"))
+        assertTrue("three to a row on a phone", home.contains("COMPACT(10_000, 3, 1)"))
         val shown = com.filemanager.app.storage.HomeCategories.ALL
         assertEquals(6, shown.size)
         assertEquals(0, shown.size % 3)
@@ -148,9 +148,9 @@ class FileManager34Test {
         assertTrue(s.contains("decoders.shutdownNow()"))
     }
 
-    @Test fun theVersionIs35() {
+    @Test fun theVersionIsNotOlderThan35() {
         val gradle = File(appDir, "build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionName = \"3.5\""))
-        assertTrue(gradle.contains("versionCode = 17"))
+        val code = Regex("versionCode = (\\d+)").find(gradle)!!.groupValues[1].toInt()
+        assertTrue("the version code only goes up", code >= 17)
     }
 }

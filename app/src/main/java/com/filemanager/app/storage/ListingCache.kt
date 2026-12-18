@@ -80,6 +80,9 @@ class ListingCache(
     /** When the folder was last saved (epoch millis), or 0. */
     fun savedAt(storageId: String, folderId: String): Long = fileFor(storageId, folderId).takeIf { it.isFile }?.lastModified() ?: 0L
 
+    /** Forgets the listing of one folder. */
+    fun remove(storageId: String, folderId: String) { fileFor(storageId, folderId).delete() }
+
     fun size(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
 
     fun clear() { dir.listFiles()?.forEach { it.delete() } }

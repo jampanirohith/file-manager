@@ -1,6 +1,6 @@
 package com.filemanager.app
 
-import com.filemanager.app.fm.DriveHelp
+import com.filemanager.app.fm.SigningInfo
 import com.filemanager.app.fm.HomeStorageLayout
 import com.filemanager.app.fm.WidthCap
 import com.filemanager.app.hub.DriveAccounts
@@ -56,20 +56,13 @@ class FileManager32Test {
     // ---- Drive help --------------------------------------------------------------------------------------
 
     @Test fun fingerprintsArePrintedTheWayGoogleCloudConsoleExpectsThem() {
-        assertEquals("A9:99:3E:36:47:06:81:6A:BA:3E:25:71:78:50:C2:6C:9C:D0:D8:9D", DriveHelp.fingerprint("abc".toByteArray(), "SHA-1"))
-        assertEquals("00:0F:A0", DriveHelp.colonHex(byteArrayOf(0x00, 0x0F, 0xA0.toByte())))
-    }
-
-    @Test fun theHelpTextNamesThePackageAndEveryKey() {
-        val text = DriveHelp.text(own, listOf("AA:BB", "CC:DD"))
-        assertTrue(text.contains(own)); assertTrue(text.contains("AA:BB")); assertTrue(text.contains("CC:DD"))
-        assertTrue("explains that more than one key needs registering", text.contains("register each"))
-        assertTrue("says what to do when Android won't tell the key", DriveHelp.text(own, emptyList()).contains("signingReport"))
+        assertEquals("A9:99:3E:36:47:06:81:6A:BA:3E:25:71:78:50:C2:6C:9C:D0:D8:9D", SigningInfo.fingerprint("abc".toByteArray(), "SHA-1"))
+        assertEquals("00:0F:A0", SigningInfo.colonHex(byteArrayOf(0x00, 0x0F, 0xA0.toByte())))
     }
 
     @Test fun driveErrorsSayWhatToDoAndKeepTheCode() {
         assertTrue(DriveAccounts.explainCode(10, "").contains("(code 10)"))
-        assertTrue(DriveAccounts.explainCode(10, "").contains("Drive sign-in help"))
+        assertTrue(DriveAccounts.explainCode(10, "").contains("Google Cloud Console"))
         assertTrue("an old-style message with the code in the text", DriveAccounts.explainCode(null, "10: Developer console is not set up correctly").contains("(code 10)"))
         assertTrue(DriveAccounts.explainCode(7, "").contains("Couldn't reach Google"))
         assertEquals("Sign-in was cancelled", DriveAccounts.explainCode(16, ""))

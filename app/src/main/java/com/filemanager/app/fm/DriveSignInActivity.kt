@@ -9,20 +9,45 @@ import com.filemanager.app.hub.Diag
 import com.filemanager.app.hub.DriveSignIn
 
 /**
- * No screen of its own: it opens Google's consent screen, stores the chosen account, and closes. A failure is shown as a dialog that
- * says what went wrong (with the sign-in help when Google doesn't know this build), not as a toast that disappears.
+ * No screen of its own: it shows Google's account chooser (so a second, third... Google account can be added, not only the first), then
+ * Google's consent screen for the chosen account, stores the account, and closes. A failure is shown as a dialog that says what went
+ * wrong, not as a toast that disappears.
  */
 class DriveSignInActivity : AppCompatActivity() {
 
+    /** The account the person chose; kept across a rotation while Google's consent screen is open. */
+    private var chosen: String? = null
+
     private val consent = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         Diag.log("drive", "consent screen closed with result code ${result.resultCode}")
-        DriveSignIn.finish(this, result.data, ::added, ::failed)
+        DriveSignIn.finish(this, result.data, chosen, ::added, ::failed)
+    }
+
+    private val chooser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val account = DriveSignIn.accountFrom(result.data)
+        if (result.resultCode != RESULT_OK || account == null) { Diag.log("drive", "account chooser closed without a choice"); finish(); return@registerForActivityResult }
+        if (AppServices.get(this).drive.has(account)) {
+            Toast.makeText(this, "$account is already added", Toast.LENGTH_LONG).show()
+            finish(); return@registerForActivityResult
+        }
+        chosen = account
+        begin(account)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState != null) return   // the consent screen is already open (rotation)
-        DriveSignIn.begin(this, { sender -> consent.launch(IntentSenderRequest.Builder(sender).build()) }, ::added, ::failed)
+        if (savedInstanceState != null) { chosen = savedInstanceState.getString(KEY_CHOSEN); return }   // a screen of Google's is already open (rotation)
+        try { chooser.launch(DriveSignIn.chooserIntent()) } catch (e: Exception) {
+            // No account chooser on this phone (no Google Play services): Google's own consent screen picks the account.
+            Diag.log("drive", "account chooser unavailable, using the consent screen alone", e)
+            begin(null)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); outState.putString(KEY_CHOSEN, chosen) }
+
+    private fun begin(account: String?) {
+        DriveSignIn.begin(this, account, { sender -> consent.launch(IntentSenderRequest.Builder(sender).build()) }, ::added, ::failed)
     }
 
     private fun added(email: String) {
@@ -40,7 +65,8 @@ class DriveSignInActivity : AppCompatActivity() {
 
     private fun failed(message: String) {
         if (isFinishing || isDestroyed) return
-        val setup = com.filemanager.app.hub.DriveAccounts.needsSetup(message)
-        FmDialogs.notice(this, "Google Drive didn't connect", message, if (setup) "Drive sign-in help" else null, onAction = { DriveHelp.show(this) { finish() } }, onClose = { finish() })
+        FmDialogs.notice(this, "Google Drive didn't connect", message, onClose = { finish() })
     }
+
+    private companion object { const val KEY_CHOSEN = "drive.chosen" }
 }

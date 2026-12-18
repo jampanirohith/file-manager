@@ -44,13 +44,21 @@ object PathUtil {
         return null
     }
 
-    /** "16 December" for this year, "16 Dec 2024" for an earlier one; "" when the time is unknown. */
+    private val formatters = java.util.concurrent.ConcurrentHashMap<String, java.time.format.DateTimeFormatter>()
+    @Volatile private var todayMemo: Triple<Long, java.time.ZoneId, java.time.LocalDate>? = null
+
+    /**
+     * "16 December" for this year, "16 Dec 2024" for an earlier one; "" when the time is unknown. A list of twenty thousand rows asks for
+     * this twenty thousand times, so the formatters (building one parses its pattern) and today's date are kept instead of made each time.
+     */
     fun formatDate(millis: Long, nowMillis: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String {
         if (millis <= 0) return ""
         val date = java.time.Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
-        val today = java.time.Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+        val memo = todayMemo
+        val today = if (memo != null && memo.first == nowMillis && memo.second == zone) memo.third
+        else java.time.Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate().also { todayMemo = Triple(nowMillis, zone, it) }
         val pattern = if (date.year == today.year) "d MMMM" else "d MMM yyyy"
-        return java.time.format.DateTimeFormatter.ofPattern(pattern, locale).format(date)
+        return formatters.getOrPut(pattern + "|" + locale.toLanguageTag()) { java.time.format.DateTimeFormatter.ofPattern(pattern, locale) }.format(date)
     }
 
     /** "3 items" / "1 item" / "Empty" for a folder, or "" when unknown. */

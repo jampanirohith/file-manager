@@ -79,6 +79,14 @@ object ThumbDecoder {
         return if (scale < 1f) Bitmap.createScaledBitmap(b, (b.width * scale).toInt().coerceAtLeast(1), (b.height * scale).toInt().coerceAtLeast(1), true) else b
     }
 
+    /** Scales [b] down so its shorter side is [target] (a picture that fills a square cell with nothing cut off on the short side); never up. */
+    fun coverScale(b: Bitmap, target: Int): Bitmap {
+        val shortSide = minOf(b.width, b.height)
+        if (shortSide <= target) return b
+        val scale = target.toFloat() / shortSide
+        return Bitmap.createScaledBitmap(b, (b.width * scale).toInt().coerceAtLeast(1), (b.height * scale).toInt().coerceAtLeast(1), true)
+    }
+
     fun jpeg(b: Bitmap, quality: Int = 78): ByteArray = ByteArrayOutputStream(24 * 1024).also { b.compress(Bitmap.CompressFormat.JPEG, quality, it) }.toByteArray()
 
     /** Largest power of two that keeps both sides at or above [target]. */

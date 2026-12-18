@@ -94,12 +94,22 @@ class BrowseAdapter(
 
     private fun dp(v: Int) = ViewerUtils.dp(context, v)
 
+    /** Rounded corners of a picture in the list and in the grid; one object each, shared by every row. */
+    private fun rounded(radiusDp: Int): ViewOutlineProvider {
+        val radius = dp(radiusDp).toFloat()
+        return object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0, 0, view.width, view.height, radius) }
+        }
+    }
+    private val outlineList = rounded(8)
+    private val outlineGrid = rounded(12)
+
     // ---- Holders ------------------------------------------------------------------------------------
 
     private class Holder(
         val root: View, val icon: ImageView, val name: TextView, val sub: TextView?, val trailing: ImageView, var boundKey: String? = null,
         val badge: ImageView? = null, val tile: View? = null, val duration: TextView? = null
-    ) : RecyclerView.ViewHolder(root)
+    ) : RecyclerView.ViewHolder(root) { var lastSelected = false }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder = when (viewType) {
         VIEW_GRID -> createGrid()
@@ -111,7 +121,7 @@ class BrowseAdapter(
     /** A Photos album: a rounded square cover picture, the folder name under it and how many pictures it holds. */
     private fun createAlbum(): Holder {
         val icon = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
-        val radius = dp(22).toFloat()
+        val radius = dp(18).toFloat()
         val cover = SquareFrame(context).apply {
             background = GradientDrawable().apply { cornerRadius = radius; setColor(p.surfaceRaised) }
             outlineProvider = object : ViewOutlineProvider() {
@@ -121,17 +131,17 @@ class BrowseAdapter(
             addView(icon, FrameLayout.LayoutParams(-1, -1))
         }
         val name = TextView(context).apply {
-            textSize = 16f; setTextColor(p.foreground); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            textSize = 14.5f; setTextColor(p.foreground); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; typeface = com.filemanager.app.UvFont.medium
         }
-        val count = TextView(context).apply { textSize = 15f; setTextColor(p.secondary); maxLines = 1 }
+        val count = TextView(context).apply { textSize = 12.5f; setTextColor(p.secondary); maxLines = 1 }
         val cell = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(6), dp(6), dp(6), dp(10))
+            setPadding(dp(5), dp(5), dp(5), dp(8))
             layoutParams = RecyclerView.LayoutParams(-1, -2)
             isClickable = true; isFocusable = true
             addView(cover, LinearLayout.LayoutParams(-1, -2))
-            addView(name, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); marginStart = dp(2) })
-            addView(count, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2); marginStart = dp(2) })
+            addView(name, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6); marginStart = dp(2) })
+            addView(count, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1); marginStart = dp(2) })
         }
         return Holder(cell, icon, name, count, ImageView(context))
     }
@@ -143,8 +153,8 @@ class BrowseAdapter(
         val trailing = ImageView(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         // The length of a video, white on the picture ("00:19"), as in the system galleries; the shadow keeps it readable on a bright frame.
         val duration = TextView(context).apply {
-            textSize = 12.5f; setTextColor(0xFFFFFFFF.toInt()); maxLines = 1; includeFontPadding = false
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            textSize = 11.5f; setTextColor(0xFFFFFFFF.toInt()); maxLines = 1; includeFontPadding = false
+            typeface = com.filemanager.app.UvFont.medium
             setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), 0xCC000000.toInt())
             visibility = View.GONE
         }
@@ -153,9 +163,9 @@ class BrowseAdapter(
             layoutParams = RecyclerView.LayoutParams(-1, -2)
             isClickable = true; isFocusable = true
             addView(icon, FrameLayout.LayoutParams(-1, -1))
-            addView(badge, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(6), 0, 0, dp(6)) })
-            addView(duration, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(7), 0, 0, dp(7)) })
-            addView(trailing, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(6), dp(6), 0) })
+            addView(badge, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(5), 0, 0, dp(5)) })
+            addView(duration, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(6), 0, 0, dp(6)) })
+            addView(trailing, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(5), dp(5), 0) })
         }
         val frame = FrameLayout(context).apply {
             layoutParams = RecyclerView.LayoutParams(-1, -2)
@@ -167,30 +177,30 @@ class BrowseAdapter(
 
     private fun createList(): Holder {
         val icon = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
-        val iconBox = FrameLayout(context).apply { addView(icon, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER)) }
+        val iconBox = FrameLayout(context).apply { addView(icon, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER)) }
         val name = TextView(context).apply {
-            textSize = 17f; setTextColor(p.foreground); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+            textSize = 15.5f; setTextColor(p.foreground); maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
         }
         val sub = TextView(context).apply {
-            textSize = 13.5f; setTextColor(p.secondary); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            textSize = 12.5f; setTextColor(p.secondary); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         }
         val texts = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             addView(name, LinearLayout.LayoutParams(-1, -2))
-            addView(sub, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
+            addView(sub, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
         }
         val trailing = ImageView(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(60)
-            setPadding(dp(18), dp(8), dp(16), dp(8))
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(6), dp(14), dp(6))
             layoutParams = RecyclerView.LayoutParams(-1, -2)
             background = ViewerUi.ripple(context, null, 0, p.ripple)
             isClickable = true; isFocusable = true
-            addView(iconBox, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(16) })
+            addView(iconBox, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(14) })
             addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(trailing, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginStart = dp(10) })
+            addView(trailing, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(8) })
         }
         return Holder(row, icon, name, sub, trailing)
     }
@@ -198,22 +208,22 @@ class BrowseAdapter(
     private fun createGrid(): Holder {
         val icon = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         val thumb = SquareFrame(context).apply {
-            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(p.surfaceRaised) }
-            addView(icon, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dp(14), dp(14), dp(14), dp(14)) })
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(p.surfaceRaised) }
+            addView(icon, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dp(12), dp(12), dp(12), dp(12)) })
         }
         val trailing = ImageView(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
-        thumb.addView(trailing, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(6), dp(6), 0) })
+        thumb.addView(trailing, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(5), dp(5), 0) })
         val name = TextView(context).apply {
-            textSize = 13f; setTextColor(p.foreground); maxLines = 2; gravity = Gravity.CENTER_HORIZONTAL
+            textSize = 12f; setTextColor(p.foreground); maxLines = 2; gravity = Gravity.CENTER_HORIZONTAL
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         val cell = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(6), dp(6), dp(6), dp(8))
+            setPadding(dp(5), dp(5), dp(5), dp(6))
             layoutParams = RecyclerView.LayoutParams(-1, -2)
             isClickable = true; isFocusable = true
             addView(thumb, LinearLayout.LayoutParams(-1, -2))
-            addView(name, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            addView(name, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
         }
         return Holder(cell, icon, name, null, trailing)
     }
@@ -238,7 +248,11 @@ class BrowseAdapter(
 
         val selecting = callbacks.isSelecting()
         val selected = selecting && callbacks.isSelected(entry)
-        if (!grid && h.tile == null) h.root.background = if (selected) ViewerUi.ripple(context, ColorDrawable((p.accent and 0x00FFFFFF) or 0x24000000), 0, p.ripple) else ViewerUi.ripple(context, null, 0, p.ripple)
+        if (!grid && h.tile == null && selected != h.lastSelected) {
+            // A new ripple only when the row really changes between selected and not (rebinding a row must not allocate or restart its ripple).
+            h.lastSelected = selected
+            h.root.background = if (selected) ViewerUi.ripple(context, ColorDrawable((p.accent and 0x00FFFFFF) or 0x24000000), 0, p.ripple) else ViewerUi.ripple(context, null, 0, p.ripple)
+        }
         h.root.contentDescription = item.name + if (selected) ", selected" else ""
         bindTrailing(h, item, selecting, selected, grid)
         bindIcon(h, entry, grid)
@@ -254,7 +268,7 @@ class BrowseAdapter(
         h.root.setOnClickListener { callbacks.onClick(entry) }
         h.root.setOnLongClickListener { callbacks.onLongClick(entry); true }
         h.icon.setImageDrawable(null)
-        val px = dp(160)
+        val px = dp(144)
         val key = entry.key
         val apply: (Thumb) -> Unit = { t -> if (h.boundKey == key && t.bitmap != null) h.icon.setImageBitmap(t.bitmap) }
         services.thumbs.peek(album.cover, px)?.let { apply(it); return }
@@ -293,7 +307,7 @@ class BrowseAdapter(
         h.icon.setPadding(0, 0, 0, 0)
         h.icon.scaleType = if (media) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
         (h.icon.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-            val m = if (grid && !media) dp(14) else 0
+            val m = if (grid && !media) dp(12) else 0
             if (lp.leftMargin != m) { lp.setMargins(m, m, m, m); h.icon.layoutParams = lp }
         }
         val kind = entry.storageKind
@@ -313,7 +327,7 @@ class BrowseAdapter(
             if (media) h.icon.setImageDrawable(FileIcons.page(context, item.name).also { h.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE })
             return
         }
-        val px = dp(if (media) 128 else if (grid) 160 else 96)
+        val px = dp(if (media) 112 else if (grid) 144 else 88)
         val key = entry.key
         val apply: (Thumb) -> Unit = { t ->
             if (h.boundKey == key && t.bitmap != null) {
@@ -323,10 +337,7 @@ class BrowseAdapter(
                 if (!media) {
                     // A list or grid picture is a rounded, edge-to-edge square; in the media grid the tile itself is the square.
                     (h.icon.layoutParams as? FrameLayout.LayoutParams)?.let { lp -> if (grid && lp.leftMargin != 0) { lp.setMargins(0, 0, 0, 0); h.icon.layoutParams = lp } }
-                    val radius = dp(if (grid) 12 else 8).toFloat()
-                    h.icon.outlineProvider = object : ViewOutlineProvider() {
-                        override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0, 0, view.width, view.height, radius) }
-                    }
+                    h.icon.outlineProvider = if (grid) outlineGrid else outlineList
                     h.icon.clipToOutline = true
                 }
                 if (t.appLabel != null && h.sub != null) {
@@ -358,8 +369,8 @@ class BrowseAdapter(
 /** The thin grey line under each row of the list, from the text edge to the right margin; none after the last row. */
 class RowDividers(context: Context, private val listMode: () -> Boolean) : RecyclerView.ItemDecoration() {
     private val paint = Paint().apply { color = context.getColor(R.color.uv_divider); strokeWidth = 1f }
-    private val left = ViewerUtils.dp(context, 82).toFloat()
-    private val right = ViewerUtils.dp(context, 16).toFloat()
+    private val left = ViewerUtils.dp(context, 70).toFloat()
+    private val right = ViewerUtils.dp(context, 14).toFloat()
 
     override fun onDrawOver(c: Canvas, parent: RecyclerView, state: RecyclerView.State) {
         if (!listMode()) return
@@ -379,12 +390,12 @@ class RowDividers(context: Context, private val listMode: () -> Boolean) : Recyc
  */
 class GroupHeaders(context: Context, private val labelAt: (Int) -> String?) : RecyclerView.ItemDecoration() {
     private val palette = UvPalette.from(context)
-    private val height = ViewerUtils.dp(context, 48)
-    private val left = ViewerUtils.dp(context, 18).toFloat()
+    private val height = ViewerUtils.dp(context, 44)
+    private val left = ViewerUtils.dp(context, 16).toFloat()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.foreground
-        textSize = ViewerUtils.dp(context, 16).toFloat()
-        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        textSize = ViewerUtils.dp(context, 15).toFloat()
+        typeface = com.filemanager.app.UvFont.medium
     }
 
     private fun startsGroup(position: Int): Boolean {

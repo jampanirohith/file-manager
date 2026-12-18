@@ -3,6 +3,7 @@ package com.filemanager.app
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
@@ -18,6 +19,7 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -54,6 +56,29 @@ class ImageViewerActivity : AppCompatActivity() {
         val m = resources.displayMetrics
         return (maxOf(m.widthPixels, m.heightPixels) * 2).coerceIn(MIN_SCREEN_DECODE, MAX_DIMENSION)
     }
+
+    /**
+     * Quick previews of the pictures on either side of the one on screen, decoded at screen size by their own thread, so a swipe can
+     * slide the next picture in beside the finger and a page turn shows a picture at once instead of a blank that fades in later.
+     */
+    private val previews = object : android.util.LruCache<Uri, Bitmap>(previewBudget()) {
+        override fun sizeOf(key: Uri, value: Bitmap): Int = (value.width * value.height * 4).coerceAtLeast(1)
+    }
+    private val prefetcher = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "uv-image-prefetch").apply { isDaemon = true } }
+    private val prefetching = HashSet<Uri>()
+    @Volatile private var near: Set<Uri> = emptySet()
+
+    private fun previewBudget(): Int = minOf(Runtime.getRuntime().maxMemory() / 10, 48L * 1024 * 1024).toInt().coerceAtLeast(16 * 1024 * 1024)
+
+    private fun previewLimit(): Int {
+        val m = resources.displayMetrics
+        return maxOf(m.widthPixels, m.heightPixels).coerceIn(1024, 2048)
+    }
+
+    /** The picture beside the one on screen while a page turn is under way. */
+    private lateinit var peek: ImageView
+    private var peekIndex = -1
+    private var settling = false
 
     private var items: List<Uri> = emptyList()
     private var index = 0
@@ -106,6 +131,12 @@ class ImageViewerActivity : AppCompatActivity() {
         // The picture fills the whole screen; the top bar floats over a fade matched to the active theme.
         content = FrameLayout(this)
         root.addView(content, FrameLayout.LayoutParams(-1, -1))
+        peek = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        root.addView(peek, FrameLayout.LayoutParams(-1, -1))
 
         buildChrome()
 
@@ -136,7 +167,7 @@ class ImageViewerActivity : AppCompatActivity() {
             text = currentName
             textSize = 16f
             setTextColor(p.foreground)
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            typeface = com.filemanager.app.UvFont.medium
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
@@ -201,8 +232,13 @@ class ImageViewerActivity : AppCompatActivity() {
             syncSiblingBanner()
         })
         siblingHost = FrameLayout(this)
-        val width = minOf(resources.displayMetrics.widthPixels - dp(24), dp(480))
-        siblingHost.addView(siblingBanner, FrameLayout.LayoutParams(width, -2, Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(24) })
+        siblingHost.addView(siblingBanner, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(24) })
+        // The banner is as wide as the window (not the screen), so a floating or split window never clips it.
+        siblingHost.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            val width = minOf(right - left - dp(24), dp(480)).coerceAtLeast(dp(200))
+            val lp = siblingBanner.layoutParams
+            if (lp.width != width) { lp.width = width; siblingBanner.layoutParams = lp }
+        }
         ViewerUi.padForSystemBars(siblingHost, top = false, bottom = true)
         root.addView(siblingHost, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         syncSiblingBanner()
@@ -308,9 +344,9 @@ class ImageViewerActivity : AppCompatActivity() {
 
     /** Keyboard / assistive step to the neighbouring picture. At either end of the collection the picture just nudges. */
     private fun step(delta: Int) {
-        if (items.size < 2) return
+        if (items.size < 2 || settling) return
         if (!canStep(delta)) { nudge(delta); return }
-        slideTo(index + delta, delta)
+        settle(index + delta, delta)
     }
 
     /** The picture leans toward [delta] and settles back: "there is nothing further that way". */
@@ -321,47 +357,91 @@ class ImageViewerActivity : AppCompatActivity() {
         }.start()
     }
 
-    /** Slides the current picture away toward [delta], swaps in picture [target] and slides it in from the other side. */
-    private fun slideTo(target: Int, delta: Int) {
-        val width = (content.width.takeIf { it > 0 } ?: dp(360)).toFloat()
-        content.animate().cancel()
-        content.animate().translationX(-delta * width * 0.5f).alpha(0f).setDuration(120)
-            .setInterpolator(android.view.animation.AccelerateInterpolator(1.2f)).withEndAction {
-                show(target, delta)
-                content.translationX = delta * width * 0.35f
-                content.animate().translationX(0f).alpha(1f).setDuration(240)
-                    .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)).start()
-            }.start()
+    private fun pageWidth(): Int = content.width.takeIf { it > 0 } ?: dp(360)
+
+    /** How far a page travels to replace the one beside it: the window width plus a thin gap, like a real pager. */
+    private fun pageTravel(): Float = (pageWidth() + dp(14)).toFloat()
+
+    private val pageEase = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+
+    /** Shows the preview of picture [target] in the page beside the current one (an empty page when it isn't decoded yet). */
+    private fun preparePeek(target: Int) {
+        if (peekIndex == target) return
+        peekIndex = target
+        peek.setImageBitmap(items.getOrNull(target)?.let { previews.get(it) })
+        peek.visibility = View.VISIBLE
+        prefetchNeighbours()
     }
 
-    /** The finger is dragging the picture sideways: it follows 1:1 (with resistance where there is no neighbour) and dims slightly. */
+    private fun hidePeek() {
+        peek.animate().cancel()
+        peek.visibility = View.GONE
+        peek.setImageDrawable(null)
+        peekIndex = -1
+    }
+
+    /**
+     * Two pages side by side, the way a pager works: the picture on screen and its neighbour move together with the finger (1:1, no
+     * dimming or scaling, which is what made the old transition feel like a fade). Where there is no neighbour the picture resists.
+     */
     private fun onPageDrag(dx: Float) {
+        if (settling) return
         content.animate().cancel()
+        peek.animate().cancel()
         val delta = if (dx < 0) 1 else -1
-        val shown = if (canStep(delta)) dx else dx * 0.25f
-        content.translationX = shown
-        val width = content.width.coerceAtLeast(1)
-        val pull = minOf(1f, kotlin.math.abs(shown) / width)
-        content.alpha = 1f - minOf(0.45f, pull)
-        content.scaleX = 1f - 0.05f * pull
-        content.scaleY = 1f - 0.05f * pull
+        if (canStep(delta)) {
+            preparePeek(index + delta)
+            content.translationX = dx
+            peek.translationX = dx + delta * pageTravel()
+        } else {
+            if (peekIndex >= 0) hidePeek()
+            content.translationX = dx * 0.25f
+        }
     }
 
     private fun onPageRelease(dx: Float, vx: Float) {
-        val width = (content.width.takeIf { it > 0 } ?: dp(360)).toFloat()
+        if (settling) return
         val delta = if (dx < 0) 1 else -1
         val flung = kotlin.math.abs(vx) > 900f && (vx < 0) == (dx < 0)
-        val far = kotlin.math.abs(dx) > width * 0.22f
-        if (dx != 0f && canStep(delta) && (far || flung)) slideTo(index + delta, delta)
-        else {
-            content.animate().cancel()
-            content.animate().translationX(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(260)
-                .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)).start()
+        val far = kotlin.math.abs(dx) > pageWidth() * 0.22f
+        if (dx != 0f && canStep(delta) && (far || flung)) settle(index + delta, delta) else bounceBack()
+    }
+
+    /** Both pages glide the rest of the way; the neighbour becomes the current picture only when it has arrived. */
+    private fun settle(target: Int, delta: Int) {
+        val travel = pageTravel()
+        settling = true
+        content.animate().cancel()
+        if (peekIndex != target) {
+            preparePeek(target)
+            peek.translationX = content.translationX + delta * travel
         }
+        val remaining = kotlin.math.abs(content.translationX + delta * travel)
+        val duration = (remaining / travel * 260f).toLong().coerceIn(140L, 260L)
+        peek.animate().translationX(0f).setDuration(duration).setInterpolator(pageEase).start()
+        content.animate().translationX(-delta * travel).setDuration(duration).setInterpolator(pageEase).withEndAction {
+            content.translationX = 0f
+            show(target, delta)
+            hidePeek()
+            settling = false
+        }.start()
+    }
+
+    private fun bounceBack() {
+        val side = peekIndex - index
+        settling = true
+        peek.animate().cancel()
+        if (peekIndex >= 0) peek.animate().translationX(side * pageTravel()).setDuration(240).setInterpolator(pageEase).start()
+        content.animate().cancel()
+        content.animate().translationX(0f).setDuration(240).setInterpolator(pageEase).withEndAction {
+            hidePeek()
+            settling = false
+        }.start()
     }
 
     /** Dragging the whole picture down: it follows the finger, shrinks a little and fades; letting go far enough closes the viewer. */
     private fun onDismissDrag(dy: Float) {
+        if (settling) return
         content.animate().cancel()
         val h = content.height.coerceAtLeast(1)
         val t = minOf(1f, maxOf(0f, dy) / (h * 0.5f))
@@ -373,6 +453,7 @@ class ImageViewerActivity : AppCompatActivity() {
     }
 
     private fun onDismissRelease(dy: Float, vy: Float) {
+        if (settling) return
         val h = content.height.coerceAtLeast(1)
         if (dy > h * 0.16f || (dy > dp(24) && vy > 1500f)) {
             content.animate().cancel()
@@ -381,9 +462,46 @@ class ImageViewerActivity : AppCompatActivity() {
             topBar?.animate()?.alpha(0f)?.setDuration(120)?.start()
         } else {
             content.animate().cancel()
-            content.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(240)
-                .setInterpolator(android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)).start()
+            content.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(240).setInterpolator(pageEase).start()
             topBar?.animate()?.alpha(if (barsVisible) 1f else 0f)?.setDuration(200)?.start()
+        }
+    }
+
+    // ---- Neighbour previews -------------------------------------------------------------------------------------
+
+    /** Decodes the pictures either side of the current one at screen size, one at a time, never ahead of the picture on screen. */
+    private fun prefetchNeighbours() {
+        if (items.size < 2) return
+        val wanted = listOf(index + 1, index - 1).filter { it in items.indices }.map { items[it] }
+        near = wanted.toSet() + current
+        for (uri in wanted) {
+            if (previews.get(uri) != null || !prefetching.add(uri)) continue
+            prefetcher.execute {
+                var bitmap: Bitmap? = null
+                if (!isDestroyed && uri in near) {
+                    val name = FileTypeDetector.getFileName(this, uri) ?: ""
+                    if (FileTypeDetector.extensionOf(name) != "svg") bitmap = try { decodePreview(uri) } catch (_: Throwable) { null }
+                }
+                runOnUiThread {
+                    prefetching.remove(uri)
+                    if (bitmap == null || isDestroyed) return@runOnUiThread
+                    previews.put(uri, bitmap)
+                    // A page turn may already be under way toward this very picture: show it as soon as it exists.
+                    if (peekIndex in items.indices && items[peekIndex] == uri) peek.setImageBitmap(bitmap)
+                }
+            }
+        }
+    }
+
+    private fun decodePreview(uri: Uri): Bitmap {
+        val limit = previewLimit()
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
+            val w = info.size.width
+            val h = info.size.height
+            if (w > limit || h > limit) {
+                val ratio = minOf(limit.toFloat() / w, limit.toFloat() / h)
+                decoder.setTargetSize((w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1))
+            }
         }
     }
 
@@ -400,7 +518,8 @@ class ImageViewerActivity : AppCompatActivity() {
         current = items[index]
         currentName = FileTypeDetector.getFileName(this, current) ?: "Image"
         loadToken++
-        content.scaleX = 1f; content.scaleY = 1f; content.translationY = 0f
+        content.animate().cancel()
+        content.scaleX = 1f; content.scaleY = 1f; content.translationX = 0f; content.translationY = 0f; content.alpha = 1f
         topBar?.alpha = if (barsVisible) 1f else 0f
         regionSource?.close(); regionSource = null
         zoomView = null
@@ -411,7 +530,9 @@ class ImageViewerActivity : AppCompatActivity() {
         svgView = null
         refreshCollectionChrome()
         if (!barsVisible && items.size > 1) hint.show(CollectionPolicy.counter(index, items.size), 900)
-        if (FileTypeDetector.extensionOf(currentName) == "svg") openSvg(content, current) else openRaster(content, current, currentName)
+        near = setOf(current)
+        if (FileTypeDetector.extensionOf(currentName) == "svg") { openSvg(content, current); prefetchNeighbours() }
+        else openRaster(content, current, currentName, previews.get(current))
     }
 
     /** Lists the pictures in a folder the user picked and makes them the collection, starting at the current picture. */
@@ -497,7 +618,7 @@ class ImageViewerActivity : AppCompatActivity() {
 
     // ---- Loading ------------------------------------------------------------------------------------------
 
-    private fun openRaster(container: FrameLayout, fileUri: Uri, fileName: String) {
+    private fun openRaster(container: FrameLayout, fileUri: Uri, fileName: String, preview: Bitmap? = null) {
         val token = loadToken
         val imageView = ZoomImageView(this).apply {
             background = null
@@ -511,8 +632,10 @@ class ImageViewerActivity : AppCompatActivity() {
         imageView.onPageRelease = { dx, vx -> onPageRelease(dx, vx) }
         imageView.onDismissDrag = { dy -> onDismissDrag(dy) }
         imageView.onDismissRelease = { dy, vy -> onDismissRelease(dy, vy) }
-        // The picture fades in when it has been decoded, so a page turn settles softly instead of popping.
-        imageView.alpha = 0f
+        // A picture that was already previewed appears at once (no blank frame) and is upgraded to the full decode in place; one that
+        // wasn't fades in when it has been decoded.
+        val showedPreview = preview != null
+        if (preview != null) imageView.setImageDrawable(android.graphics.drawable.BitmapDrawable(resources, preview)) else imageView.alpha = 0f
         container.addView(imageView, FrameLayout.LayoutParams(-1, -1))
 
         decoders.execute {
@@ -542,14 +665,15 @@ class ImageViewerActivity : AppCompatActivity() {
                     if (token != loadToken || isDestroyed) { region?.close(); return@runOnUiThread }
                     imageWidth = width; imageHeight = height; exif = facts
                     regionSource = region
-                    imageView.setImageDrawable(drawable)
-                    imageView.animate().alpha(1f).setDuration(140).start()
+                    if (showedPreview) imageView.replaceDrawable(drawable)
+                    else { imageView.setImageDrawable(drawable); imageView.animate().alpha(1f).setDuration(140).start() }
                     imageView.detailSource = region
                     if (drawable is AnimatedImageDrawable) drawable.start()
+                    prefetchNeighbours()
                 }
             } catch (_: Throwable) {
                 // Throwable on purpose: a huge image can fail with OutOfMemoryError rather than an exception.
-                runOnUiThread { if (token == loadToken && !isDestroyed) showFailure(container, fileUri, fileName) }
+                runOnUiThread { if (token == loadToken && !isDestroyed) { showFailure(container, fileUri, fileName); prefetchNeighbours() } }
             }
         }
     }
@@ -601,6 +725,8 @@ class ImageViewerActivity : AppCompatActivity() {
     override fun onDestroy() {
         loadToken++
         decoders.shutdownNow()
+        prefetcher.shutdownNow()
+        previews.evictAll()
         hint.release()
         regionSource?.close()
         regionSource = null

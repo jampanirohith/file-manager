@@ -35,8 +35,12 @@ class Thumb(val bitmap: Bitmap?, val appLabel: String? = null, val appVersion: S
 class ThumbLoader(context: Context, private val lookup: (String) -> StorageProvider?) {
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
-    private val pool = Executors.newFixedThreadPool(3, SafeThreads.factory("uv-thumbs", Thread.MIN_PRIORITY))
-    private val remotePool = Executors.newFixedThreadPool(2, SafeThreads.factory("uv-thumbs-remote", Thread.MIN_PRIORITY))
+    // The picture that was asked for last is the one on screen: a fast scroll must not wait for the rows it has already left behind.
+    private val pool = newestFirst(Runtime.getRuntime().availableProcessors().coerceIn(2, 4), "uv-thumbs")
+    private val remotePool = newestFirst(2, "uv-thumbs-remote")
+    /** Makes the pictures a screen is likely to need next while the phone is idle (see [warm]); one thread, lowest priority. */
+    private val warmPool = Executors.newSingleThreadExecutor(SafeThreads.factory("uv-thumbs-warm", Thread.MIN_PRIORITY))
+    @Volatile private var warmGeneration = 0
     private val disk = ThumbDiskCache(File(appContext.cacheDir, "fm-thumbs"))
     private val resting = ConcurrentHashMap<String, Long>()
     private val cache = object : LruCache<String, Thumb>((Runtime.getRuntime().maxMemory() / 12).toInt().coerceAtLeast(6 * 1024 * 1024)) {
@@ -81,6 +85,9 @@ class ThumbLoader(context: Context, private val lookup: (String) -> StorageProvi
 
     fun clear() { cache.evictAll() }
 
+    /** The cache trims itself when the system is short of memory, so a thumbnail screen never takes the app down with it. */
+    fun trimMemory(aggressive: Boolean) { if (aggressive) cache.evictAll() else cache.trimToSize(cache.size() / 2) }
+
     /** Removes the saved pictures of other phones and of Drive (Settings, "Clear temporary files"). */
     fun clearDisk() { disk.clear() }
 
@@ -89,10 +96,62 @@ class ThumbLoader(context: Context, private val lookup: (String) -> StorageProvi
     // ---- This phone ---------------------------------------------------------------------------------------
 
     private fun decodeLocal(item: StorageItem, file: File, sizePx: Int): Thumb = when (FileClassifier.byName(item.name)) {
-        FileType.IMAGE -> Thumb(ThumbDecoder.image(file.path, sizePx))
+        FileType.IMAGE -> Thumb(localImage(item, file, sizePx))
         FileType.VIDEO -> Thumb(videoFrame(item, file, sizePx))
         FileType.AUDIO -> Thumb(songArt(item, file, sizePx))
         else -> decodeApk(file.path, sizePx)
+    }
+
+    /**
+     * A picture of this phone at the size a grid cell needs. The small copy is kept on disk (about 15 kB), so the next visit, and the
+     * next start of the app, reads that instead of decoding a 12-megapixel photo again.
+     */
+    private fun localImage(item: StorageItem, file: File, sizePx: Int): Bitmap? {
+        val bucket = ThumbDiskCache.bucket(sizePx)
+        val diskKey = imageKey(item, file, bucket)
+        disk.get(diskKey)?.let { bytes -> ThumbDecoder.imageBytes(bytes, sizePx)?.let { return it } }
+        val full = ThumbDecoder.image(file.path, bucket) ?: return null
+        val small = ThumbDecoder.coverScale(full, bucket)
+        disk.put(diskKey, ThumbDecoder.jpeg(small, 80))
+        return small
+    }
+
+    private fun imageKey(item: StorageItem, file: File, bucket: Int) = "img|${file.path}|${item.modifiedAt}|${item.size}|$bucket"
+    private fun videoKey(item: StorageItem, file: File, bucket: Int) = "local|${file.path}|${item.modifiedAt}|${item.size}|$bucket"
+
+    /**
+     * Makes the pictures of [items] (this phone's pictures and videos) ahead of time and keeps them on disk, newest first, at most
+     * [limit] of them and never again for one that is already saved. Runs on a low-priority thread and stops when [stopWarming] is called.
+     * Nothing is held in memory: the point is that a screen opened later finds them on disk.
+     */
+    fun warm(items: List<StorageItem>, sizePx: Int, limit: Int = 240) = warmAll(listOf(items to sizePx), limit)
+
+    /** [warm] for several lists at their own sizes (album covers, then the first rows of the picture grid), sharing one [limit]. */
+    fun warmAll(groups: List<Pair<List<StorageItem>, Int>>, limit: Int = 240) {
+        val generation = ++warmGeneration
+        warmPool.execute {
+            var made = 0
+            for ((items, sizePx) in groups) for (item in items) {
+                if (generation != warmGeneration || made >= limit) return@execute
+                try { if (warmOne(item, sizePx)) made++ } catch (_: Throwable) { }
+            }
+        }
+    }
+
+    fun stopWarming() { warmGeneration++ }
+
+    private fun warmOne(item: StorageItem, sizePx: Int): Boolean {
+        if (item.isDirectory) return false
+        val provider = lookup(item.storageId) ?: return false
+        val file = provider.localFile(item.itemId) ?: return false
+        val bucket = ThumbDiskCache.bucket(sizePx)
+        return when (FileClassifier.byName(item.name)) {
+            FileType.IMAGE -> {
+                if (item.name.endsWith(".svg", true) || disk.has(imageKey(item, file, bucket))) false else { localImage(item, file, sizePx); true }
+            }
+            FileType.VIDEO -> if (disk.has(videoKey(item, file, bucket))) false else { videoFrame(item, file, sizePx); true }
+            else -> false
+        }
     }
 
     /** The cover of a song. Reading it opens the file, so it is kept on disk like a video frame. A song with no picture keeps its type icon. */
@@ -106,7 +165,7 @@ class ThumbLoader(context: Context, private val lookup: (String) -> StorageProvi
 
     /** A video frame costs a decode of the video; it is kept on disk for the next time the folder is opened. */
     private fun videoFrame(item: StorageItem, file: File, sizePx: Int): Bitmap? {
-        val diskKey = "local|${file.path}|${item.modifiedAt}|${item.size}|${ThumbDiskCache.bucket(sizePx)}"
+        val diskKey = videoKey(item, file, ThumbDiskCache.bucket(sizePx))
         disk.get(diskKey)?.let { bytes -> ThumbDecoder.imageBytes(bytes, sizePx)?.let { return it } }
         val frame = ThumbDecoder.video(file.path, ThumbDiskCache.bucket(sizePx)) ?: return null
         disk.put(diskKey, ThumbDecoder.jpeg(frame, 72))
@@ -148,4 +207,12 @@ class ThumbLoader(context: Context, private val lookup: (String) -> StorageProvi
         disk.put(diskKey, bytes)
         return Thumb(ThumbDecoder.imageBytes(bytes, sizePx))
     }
+}
+
+/** A fixed pool whose waiting jobs run newest first (a job that is already running is not interrupted). */
+private fun newestFirst(threads: Int, name: String): java.util.concurrent.ExecutorService {
+    val queue = object : java.util.concurrent.LinkedBlockingDeque<Runnable>() {
+        override fun offer(e: Runnable): Boolean = offerFirst(e)
+    }
+    return java.util.concurrent.ThreadPoolExecutor(threads, threads, 30, java.util.concurrent.TimeUnit.SECONDS, queue, SafeThreads.factory(name, Thread.MIN_PRIORITY)).apply { allowCoreThreadTimeOut(true) }
 }
