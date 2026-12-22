@@ -235,7 +235,8 @@ abstract class ArchiveViewerActivity : AppCompatActivity() {
             }
             val files = raws.filter { !it.isDir }
             val allEncrypted = files.isNotEmpty() && files.all { it.info?.encrypted == true }
-            if (allEncrypted) return Index(emptyList(), 0, false, true, null)
+            // A format that can ask for a password lists everything and asks when a file is opened; the others can only explain.
+            if (allEncrypted && !supportsPasswords) return Index(emptyList(), 0, false, true, null)
             return Index(raws, skipped, opened.truncated, false, null)
         } catch (e: java.util.concurrent.CancellationException) {
             return Index(emptyList(), 0, false, false, "Reading was cancelled.")
@@ -509,7 +510,7 @@ abstract class ArchiveViewerActivity : AppCompatActivity() {
     private fun copyEntryTo(path: String, output: File): Long? {
         val reader = backend ?: throw IllegalStateException("The archive is closed")
         val entry = entryByPath[path] ?: return null
-        if (entry.encrypted) throw ArchiveException(Kind.PASSWORD_REQUIRED, "encrypted entry")
+        if (entry.encrypted && !reader.hasPassword) throw ArchiveException(Kind.PASSWORD_REQUIRED, "encrypted entry")
         // The stream itself refuses to decompress past the preview limit, however the entry's headers lie.
         reader.openEntry(entry, ArchivePolicy.MAX_PREVIEW_BYTES) { operationCancel.get() || destroyed.get() }.use { input ->
             return output.outputStream().use { out -> TempFileManager.writeDocument(input, out, ArchivePolicy.MAX_PREVIEW_BYTES) }

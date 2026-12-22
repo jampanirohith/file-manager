@@ -3,6 +3,7 @@ package com.filemanager.app.device
 import com.filemanager.app.FileClassifier
 import com.filemanager.app.storage.CancelToken
 import com.filemanager.app.storage.Capabilities
+import com.filemanager.app.storage.Capability
 import com.filemanager.app.storage.LocationKind
 import com.filemanager.app.storage.OfflineState
 import com.filemanager.app.storage.StorageException
@@ -10,7 +11,10 @@ import com.filemanager.app.storage.StorageInfo
 import com.filemanager.app.storage.StorageItem
 import com.filemanager.app.storage.StorageProvider
 import com.filemanager.app.storage.WriteSession
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
 
 /** Whether a paired device can be used right now. */
 enum class LinkState { UNKNOWN, CONNECTING, CONNECTED, UNREACHABLE }
@@ -19,19 +23,59 @@ enum class LinkState { UNKNOWN, CONNECTING, CONNECTED, UNREACHABLE }
 fun interface ClientSource { fun client(): RpcClient }
 
 /**
- * A paired phone or tablet as a storage location: browse, search, open (streamed in ranges) and copy out. Read-only by design: the
- * protocol has no write message, so nothing here can change the other phone. Ids are the relative path on that phone.
+ * Whether the other device lets this one change its files, as that device last said (it says so with every listing).
+ * [YES]: allowed. [ASK]: this version of File Manager can be changed, but its owner has not allowed it yet (a change asks them).
+ * [NO]: it cannot be changed from here (an older File Manager, or nothing there can be changed). [UNKNOWN]: not asked yet.
+ */
+enum class ChangeState(val code: String) {
+    UNKNOWN(""), NO("no"), ASK("ask"), YES("1");
+
+    /** Whether change actions are offered: when the owner has not allowed them yet, they are still tried, which asks the owner. */
+    val offersChanges: Boolean get() = this == YES || this == ASK
+
+    companion object { fun of(code: String?): ChangeState = values().firstOrNull { it.code == code && it != UNKNOWN } ?: UNKNOWN }
+}
+
+/**
+ * A paired phone or tablet as a storage location: browse, search, open (streamed in ranges), copy out and, when its owner allows it,
+ * change: new folders, rename, move, delete (to that device's Recently deleted) and files sent to it. What the other device allows is
+ * learned from its listings ([changeState]) and remembered through [onChangeLearned], so the right buttons show before the first
+ * listing of a new session. Ids are the relative path on that phone.
  */
 class RemoteDeviceProvider(
     val device: TrustedDevice,
+    initialChange: ChangeState = ChangeState.UNKNOWN,
+    private val onChangeLearned: (ChangeState) -> Unit = { },
     private val source: ClientSource
 ) : StorageProvider {
+    /** Compatibility: a provider that remembers nothing (tests and the older call shape). */
+    constructor(device: TrustedDevice, source: ClientSource) : this(device, ChangeState.UNKNOWN, { }, source)
+
     override val id: String = idFor(device.deviceId)
     override val label: String = device.name
     override val kind = LocationKind.DEVICE
     override val rootId: String = ""
 
-    private val caps = Capabilities.READ_ONLY
+    /** What the other device said last about changes. Read-only until it says otherwise. */
+    @Volatile var changeState: ChangeState = initialChange
+        private set
+
+    /** True when the other device's root lists its storages (internal storage, SD card): nothing can be made or removed at that level. */
+    @Volatile private var rootListsStorages: Boolean? = null
+
+    private val caps: Capabilities get() = if (changeState.offersChanges) Capabilities.FULL else Capabilities.READ_ONLY
+
+    private fun learn(frame: Frame, path: String) {
+        val state = when (frame["write"]) { "1" -> ChangeState.YES; "ask" -> ChangeState.ASK; else -> ChangeState.NO }
+        setChange(state)
+        if (path.isEmpty()) rootListsStorages = frame["top"] == "1"
+    }
+
+    private fun setChange(state: ChangeState) {
+        if (changeState == state) return
+        changeState = state
+        try { onChangeLearned(state) } catch (_: Exception) { }
+    }
 
     /** The names a phone gave its storages ("Internal storage", "SD card"), by the key that starts every path inside them. */
     private val storageNames = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -52,15 +96,28 @@ class RemoteDeviceProvider(
     private fun build(e: RemoteEntry, parent: String?) = StorageItem(
         storageId = id, itemId = e.path, parentId = parent ?: parentOf(e.path), name = e.name.ifEmpty { device.name }, isDirectory = e.isDirectory,
         size = if (e.isDirectory) -1 else e.size, modifiedAt = e.modifiedAt, mime = if (e.isDirectory) null else FileClassifier.mimeForName(e.name),
-        isHidden = e.hidden, capabilities = caps, relativePath = e.path, offlineState = OfflineState.REMOTE_ONLY, sourceLabel = device.name, isVirtual = true
+        isHidden = e.hidden, capabilities = capsFor(e.path, e.isDirectory), relativePath = e.path, offlineState = OfflineState.REMOTE_ONLY, sourceLabel = device.name, isVirtual = true
     )
 
     private fun parentOf(path: String): String? = if (path.isEmpty()) null else path.substringBeforeLast('/', "")
 
+    /** Where a phone lists its storages, the storages themselves can't be renamed, moved or removed, and nothing can be made beside them. */
+    /** What a folder of that device allows right now, as last learned from it (no request is made). */
+    fun folderCapabilities(path: String): Capabilities = capsFor(path, true)
+
+    private fun capsFor(path: String, isDirectory: Boolean): Capabilities {
+        val all = caps
+        if (all == Capabilities.READ_ONLY) return all
+        if (path.isEmpty()) return if (rootListsStorages == false) all else Capabilities.READ_ONLY
+        return if (isDirectory && '/' !in path && rootListsStorages != false) all - Capability.RENAME - Capability.DELETE - Capability.MOVE else all
+    }
+
     override fun getItem(itemId: String): StorageItem? {
-        if (itemId.isEmpty()) return StorageItem(id, "", null, device.name, true, capabilities = caps, offlineState = OfflineState.REMOTE_ONLY, sourceLabel = device.name, isVirtual = true)
+        if (itemId.isEmpty()) return StorageItem(id, "", null, device.name, true, capabilities = capsFor("", true), offlineState = OfflineState.REMOTE_ONLY, sourceLabel = device.name, isVirtual = true)
         return try {
-            item(EntryCodec.decode(rpc(Rpc.STAT, mapOf("path" to itemId)).body).first(), null)
+            val r = rpc(Rpc.STAT, mapOf("path" to itemId))
+            learn(r, itemId)
+            item(EntryCodec.decode(r.body).first(), null)
         } catch (e: StorageException) { if (e.kind == StorageException.Kind.NOT_FOUND) null else throw e }
     }
 
@@ -69,6 +126,7 @@ class RemoteDeviceProvider(
         var from = 0L
         while (true) {
             val r = rpc(Rpc.LIST, mapOf("path" to parentId, "from" to from.toString()))
+            if (from == 0L) learn(r, parentId)
             out += EntryCodec.decode(r.body).map { item(it, parentId) }
             val next = r["next"]?.toLongOrNull() ?: break
             if (next <= from) break
@@ -184,16 +242,109 @@ class RemoteDeviceProvider(
         for ((index, seg) in segments.withIndex()) {
             acc = if (acc.isEmpty()) seg else "$acc/$seg"
             val name = if (index == 0) storageNames[seg] ?: seg else seg
-            chain += StorageItem(id, acc, parentOf(acc), name, true, capabilities = caps, offlineState = OfflineState.REMOTE_ONLY, sourceLabel = device.name, isVirtual = true)
+            chain += StorageItem(id, acc, parentOf(acc), name, true, capabilities = capsFor(acc, true), offlineState = OfflineState.REMOTE_ONLY, sourceLabel = device.name, isVirtual = true)
         }
         return chain
     }
 
-    private fun readOnly(): Nothing = throw StorageException(StorageException.Kind.UNSUPPORTED, "${device.name} can be browsed and copied from, not changed")
-    override fun openWrite(parentId: String, name: String, mime: String?, modifiedAt: Long): WriteSession = readOnly()
-    override fun createDirectory(parentId: String, name: String): StorageItem = readOnly()
-    override fun rename(itemId: String, newName: String): StorageItem = readOnly()
-    override fun delete(itemId: String) = readOnly()
+    // ---- Changes (3.7) -------------------------------------------------------------------------------------
+
+    /**
+     * One change request. An older File Manager does not know the message at all; a newer one may refuse because its owner has not allowed
+     * changes from this device yet, which is remembered so the buttons stay offered and the next try asks again.
+     */
+    private fun change(type: Int, fields: Map<String, String>, body: ByteArray = Wire.EMPTY, timeoutMs: Long = CHANGE_TIMEOUT_MS): Frame =
+        try { client().call(type, fields, body, timeoutMs) } catch (e: StorageException) {
+            if (e.kind == StorageException.Kind.UNSUPPORTED && (e.message == "Unknown request" || e.message == "This device can't be changed")) {
+                setChange(ChangeState.NO)
+                throw StorageException(StorageException.Kind.UNSUPPORTED, "${device.name} can be browsed and copied from, but its File Manager is too old to be changed from here. Update File Manager on ${device.name}.", e)
+            }
+            if (e.kind == StorageException.Kind.DENIED && e.message == RemoteErrors.CHANGES_OFF) setChange(ChangeState.ASK)
+            throw RemoteErrors.explain(e, device.name)
+        }
+
+    private fun entryOf(r: Frame): StorageItem {
+        setChange(ChangeState.YES)
+        return item(EntryCodec.decode(r.body).first(), null)
+    }
+
+    override fun createDirectory(parentId: String, name: String): StorageItem =
+        entryOf(change(Rpc.MKDIR, mapOf("path" to parentId, "name" to name)))
+
+    override fun rename(itemId: String, newName: String): StorageItem =
+        entryOf(change(Rpc.RENAME, mapOf("path" to itemId, "name" to newName)))
+
+    override fun move(itemId: String, newParentId: String): StorageItem =
+        entryOf(change(Rpc.MOVE, mapOf("path" to itemId, "to" to newParentId)))
+
+    override fun delete(itemId: String) {
+        change(Rpc.DELETE, mapOf("path" to itemId))
+        setChange(ChangeState.YES)
+    }
+
+    override fun openWrite(parentId: String, name: String, mime: String?, modifiedAt: Long): WriteSession = RemoteUpload(parentId, name, modifiedAt)
+
+    /** Thrown out of the output stream so the copy loop (which can only see I/O errors there) reports what really went wrong. */
+    class UploadFailed(val reason: StorageException) : IOException(reason.message, reason)
+
+    /**
+     * A file being sent to the other device in 256 kB pieces, one after another: the next piece leaves only after the other device
+     * has stored the one before, so nothing is ever held in memory beyond one piece. Nothing shows under the name over there until
+     * [commit]; [abort] (or a failure) removes what was sent.
+     */
+    private inner class RemoteUpload(private val parent: String, private val name: String, private val modifiedAt: Long) : WriteSession {
+        private val uploadId = UUID.randomUUID().toString().replace("-", "")
+        private val buffer = java.io.ByteArrayOutputStream(Rpc.MAX_CHUNK)
+        private var offset = 0L
+        private var opened = false
+        private var finished = false
+        private var broken: StorageException? = null
+
+        override val stream: OutputStream = object : OutputStream() {
+            override fun write(b: Int) { write(byteArrayOf(b.toByte()), 0, 1) }
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                broken?.let { throw UploadFailed(it) }
+                var at = off
+                var left = len
+                while (left > 0) {
+                    val n = minOf(left, Rpc.MAX_CHUNK - buffer.size())
+                    buffer.write(b, at, n)
+                    at += n; left -= n
+                    if (buffer.size() >= Rpc.MAX_CHUNK) {
+                        try { send(last = false) } catch (e: StorageException) { broken = e; throw UploadFailed(e) }
+                    }
+                }
+            }
+        }
+
+        private fun send(last: Boolean): Frame {
+            val body = buffer.toByteArray()
+            buffer.reset()
+            val fields = HashMap<String, String>()
+            fields["id"] = uploadId
+            fields["offset"] = offset.toString()
+            if (offset == 0L) { fields["path"] = parent; fields["name"] = name; fields["mtime"] = modifiedAt.toString() }
+            if (last) fields["last"] = "1"
+            val reply = change(Rpc.PUT, fields, body, READ_TIMEOUT_MS)
+            opened = true
+            offset += body.size
+            return reply.also { if (last) finished = true }
+        }
+
+        override fun commit(): StorageItem {
+            broken?.let { throw it }
+            val reply = try { send(last = true) } catch (e: StorageException) { broken = e; throw e }
+            return entryOf(reply)
+        }
+
+        override fun abort() {
+            if (finished || !opened) { buffer.reset(); finished = true; return }
+            finished = true
+            buffer.reset()
+            // Best effort: the other device also removes a half-sent file by itself when no more pieces arrive.
+            try { client().call(Rpc.PUT, mapOf("id" to uploadId, "abort" to "1"), timeoutMs = 5_000) } catch (_: Exception) { }
+        }
+    }
 
     companion object {
         /** Fetches the next chunk of a file while the reader is still busy with the one before. */
@@ -203,6 +354,8 @@ class RemoteDeviceProvider(
         const val LIST_TIMEOUT_MS = 15_000L
         /** A chunk of a file is 256 kB; over a slow Wi-Fi it can take a few seconds. */
         const val READ_TIMEOUT_MS = 30_000L
+        /** A new folder, a rename, a removal: each is one quick request over there (a big folder moved to the bin can take a moment). */
+        const val CHANGE_TIMEOUT_MS = 60_000L
         fun idFor(deviceId: String) = PREFIX + deviceId
     }
 }

@@ -69,7 +69,7 @@ private class DocxDocument(pkg: OfficePackage, images: ImageEncoder) : OfficeDoc
     override fun unitName(index: Int) = r.title
     override fun html(unit: Int, layout: OfficeLayout, theme: OfficeTheme, fit: Fit?): String = r.render(theme, layout == OfficeLayout.ALT, fit)
     override fun layoutLabel(layout: OfficeLayout) = if (layout == OfficeLayout.ALT) "Reading layout" else "Page layout"
-    override val limitations = listOf("Page breaks follow the document, but headers, footers and columns are shown once per section rather than on every printed page.")
+    override val limitations = listOf("Page breaks are worked out on this device with its own fonts, so they can fall in slightly different places than in Word. Documents with several text columns are shown as one sheet.")
 }
 
 private class PptxDocument(pkg: OfficePackage, images: ImageEncoder) : OfficeDocument() {
@@ -95,10 +95,10 @@ private class XlsxDocument(pkg: OfficePackage, images: ImageEncoder) : OfficeDoc
     override fun unitName(index: Int) = r.sheets[visible[index.coerceIn(0, visible.size - 1)]].name
     override fun html(unit: Int, layout: OfficeLayout, theme: OfficeTheme, fit: Fit?): String {
         val m = r.sheet(visible[unit.coerceIn(0, visible.size - 1)])
-        return SheetHtml.render(m, theme, layout == OfficeLayout.ALT, m.name)
+        return SheetHtml.render(m, theme, layout == OfficeLayout.ALT, m.name, fit)
     }
     override fun layoutLabel(layout: OfficeLayout) = if (layout == OfficeLayout.ALT) "Fit columns to width" else "Actual column widths"
-    override val limitations = listOf("Formulas show their last saved result. Conditional formatting, frozen panes and sparklines are not shown.")
+    override val limitations = listOf("Formulas show their last saved result. Conditional formatting and sparklines are not shown.")
 }
 
 private class OdtDocument(pkg: OfficePackage, images: ImageEncoder) : OfficeDocument() {
@@ -109,7 +109,7 @@ private class OdtDocument(pkg: OfficePackage, images: ImageEncoder) : OfficeDocu
     override fun unitName(index: Int) = r.title
     override fun html(unit: Int, layout: OfficeLayout, theme: OfficeTheme, fit: Fit?): String = r.render(theme, layout == OfficeLayout.ALT, fit)
     override fun layoutLabel(layout: OfficeLayout) = if (layout == OfficeLayout.ALT) "Reading layout" else "Page layout"
-    override val limitations = listOf("Headers, footers and columns are not repeated on every page, and embedded charts are shown as placeholders.")
+    override val limitations = listOf("Page breaks are worked out on this device with its own fonts, so they can fall in slightly different places than in LibreOffice. Headers and footers are not shown, and embedded charts are shown as placeholders.")
 }
 
 private class OdsDocument(pkg: OfficePackage, images: ImageEncoder) : OfficeDocument() {
@@ -121,7 +121,7 @@ private class OdsDocument(pkg: OfficePackage, images: ImageEncoder) : OfficeDocu
     override fun html(unit: Int, layout: OfficeLayout, theme: OfficeTheme, fit: Fit?): String {
         if (r.count == 0) return Html.page(title, theme, null, "", "<p style=\"padding:24px\">This spreadsheet has no sheets.</p>")
         val m = r.sheet(unit.coerceIn(0, r.count - 1))
-        return SheetHtml.render(m, theme, layout == OfficeLayout.ALT, m.name)
+        return SheetHtml.render(m, theme, layout == OfficeLayout.ALT, m.name, fit)
     }
     override fun layoutLabel(layout: OfficeLayout) = if (layout == OfficeLayout.ALT) "Fit columns to width" else "Actual column widths"
     override val limitations = listOf("Cells show their saved display text. Charts and conditional formatting are not shown.")

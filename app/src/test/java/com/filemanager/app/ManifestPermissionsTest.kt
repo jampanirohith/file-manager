@@ -36,7 +36,8 @@ class ManifestPermissionsTest {
                 "ACCESS_NETWORK_STATE",              // is the connection metered (Google Drive on mobile data setting)
                 "ACCESS_LOCAL_NETWORK",              // Android 17+: runtime permission to reach and listen for paired devices on the Wi-Fi
                 "CHANGE_WIFI_MULTICAST_STATE",       // mDNS discovery of paired devices
-                "FOREGROUND_SERVICE_CONNECTED_DEVICE" // "Make this device available"
+                "FOREGROUND_SERVICE_CONNECTED_DEVICE", // "Make this device available"
+                "SET_WALLPAPER"                      // "Set as wallpaper" in the picture viewer (a normal permission: granted at install, never asked)
             ),
             declared
         )

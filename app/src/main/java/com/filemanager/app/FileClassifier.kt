@@ -59,6 +59,7 @@ object FileClassifier {
         "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xlsb", "xltx", "xltm", "pptx", "pptm", "potx", "potm", "ppsx", "ppsm",
         "odt", "ott", "odm", "ods", "ots", "odp", "otp", "rtf", "doc", "dot", "xls", "xlt", "ppt", "pps"
     )
+    private val modelExtensions = setOf("glb", "gltf", "obj", "stl", "ply", "dae", "3mf", "fbx")
     private val packageExtensions = setOf("epub", "apk", "jar", "aar", "xpi")
     private val otherArchiveExtensions = setOf("cbr", "cb7", "cbt", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "lz", "lzma")
 
@@ -78,6 +79,7 @@ object FileClassifier {
         FileType.SEVEN_Z -> setOf("7z")
         FileType.COMIC -> setOf("cbz")
         FileType.OFFICE -> officeExtensions
+        FileType.MODEL_3D -> modelExtensions
         FileType.PACKAGE -> packageExtensions
         FileType.ARCHIVE_OTHER -> otherArchiveExtensions
         FileType.UNKNOWN -> emptySet()
@@ -107,6 +109,7 @@ object FileClassifier {
             extension in otherArchiveExtensions -> FileType.ARCHIVE_OTHER
             extension == "pdf" -> FileType.PDF
             extension in imageExtensions -> FileType.IMAGE
+            extension in modelExtensions -> FileType.MODEL_3D
             extension in videoExtensions -> FileType.VIDEO
             extension in audioExtensions -> FileType.AUDIO
             extension in htmlExtensions -> FileType.HTML
@@ -130,6 +133,11 @@ object FileClassifier {
             (head.size < 377 || head[376] == 0x47.toByte())
     }
 
+    private val modelMimes = setOf(
+        "model/gltf-binary", "model/gltf+json", "model/obj", "model/stl", "model/3mf", "model/vnd.collada+xml",
+        "application/sla", "application/vnd.ms-pki.stl", "application/x-stl", "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
+    )
+
     fun byMime(mimeType: String?): FileType? {
         val mime = mimeType?.lowercase(Locale.ROOT)?.substringBefore(';')?.trim().orEmpty()
         if (mime.isEmpty() || mime == "*/*" || mime == "application/octet-stream") return null
@@ -137,6 +145,7 @@ object FileClassifier {
             mime == "application/pdf" -> FileType.PDF
             mime.startsWith("image/") -> FileType.IMAGE
             mime.startsWith("video/") -> FileType.VIDEO
+            mime in modelMimes -> FileType.MODEL_3D
             mime.startsWith("audio/") || mime == "application/ogg" -> FileType.AUDIO
             mime == "text/html" || mime == "application/xhtml+xml" -> FileType.HTML
             mime == "text/markdown" || mime == "text/x-markdown" -> FileType.MARKDOWN
@@ -178,6 +187,7 @@ object FileClassifier {
         if (startsWith(head, 0x7B, 0x5C, 0x72, 0x74, 0x66)) return FileType.OFFICE // {\rtf
         if (startsWith(head, 0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C)) return FileType.SEVEN_Z
         if (startsWith(head, 0x52, 0x61, 0x72, 0x21) || startsWith(head, 0x1F, 0x8B)) return FileType.ARCHIVE_OTHER
+        if (startsWith(head, 0x67, 0x6C, 0x54, 0x46)) return FileType.MODEL_3D // "glTF" header of a binary glTF (GLB)
         if (startsWith(head, 0xFF, 0xD8, 0xFF) || startsWith(head, 0x89, 0x50, 0x4E, 0x47) ||
             startsWith(head, 0x47, 0x49, 0x46, 0x38) || startsWith(head, 0x42, 0x4D)) return FileType.IMAGE
         if (startsWith(head, 0x52, 0x49, 0x46, 0x46) && head.size >= 12) {
@@ -257,6 +267,7 @@ object FileClassifier {
         "zip" to "application/zip", "cbz" to "application/vnd.comicbook+zip",
         "epub" to "application/epub+zip", "apk" to "application/vnd.android.package-archive", "jar" to "application/java-archive",
         "pdf" to "application/pdf",
+        "glb" to "model/gltf-binary", "gltf" to "model/gltf+json", "obj" to "model/obj", "stl" to "model/stl", "3mf" to "model/3mf", "dae" to "model/vnd.collada+xml",
         "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",

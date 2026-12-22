@@ -9,7 +9,8 @@ internal data class PName(val value: String)
 internal data class PRef(val num: Int, val gen: Int)
 internal class PString(val bytes: ByteArray)
 internal class PKeyword(val word: String)
-internal class PStream(val dict: Map<String, Any?>, val dataStart: Long)
+/** [objNum] and [objGen] are where the stream was found (needed to decrypt it); -1 when it did not come from an indirect object. */
+internal class PStream(val dict: Map<String, Any?>, val dataStart: Long, val objNum: Int = -1, val objGen: Int = 0)
 internal class PdfIncomplete : Exception()
 internal class PdfSyntax(message: String) : Exception(message)
 

@@ -163,7 +163,12 @@ class AppServices private constructor(val app: Application) {
                 defaultDeviceName(), postToMain = { r -> main.post(r) },
                 // Internal storage and every SD card or USB drive, so a paired phone can browse all of them; and the small previews it asks for.
                 sharedVolumes = { registry.all().filter { it.kind == LocationKind.PHONE || it.kind == LocationKind.REMOVABLE }.sortedBy { if (it.kind == LocationKind.PHONE) 0 else 1 } },
-                thumbMaker = ThumbEncoder()
+                thumbMaker = ThumbEncoder(),
+                // A file that a paired device removes goes to this phone's Recently deleted, so the owner can still bring it back.
+                hostTrash = com.filemanager.app.device.HostTrash { _, item ->
+                    val bin = trashFor(item.itemId)
+                    if (bin == null) false else { bin.trash(java.io.File(item.itemId)); true }
+                }
             )
             hub.addListener {
                 // A device that just connected: save its top folders now, not at the next resume.

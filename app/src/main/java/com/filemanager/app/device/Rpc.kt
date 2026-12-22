@@ -3,6 +3,7 @@ package com.filemanager.app.device
 import com.filemanager.app.storage.CancelToken
 import com.filemanager.app.storage.StorageException
 import com.filemanager.app.storage.StorageItem
+import com.filemanager.app.storage.LocalStorageProvider
 import com.filemanager.app.storage.StorageProvider
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -33,6 +34,25 @@ object Rpc {
     /** A small preview picture of one file (added in 3.4; a phone with an older File Manager answers "Unknown request"). */
     const val THUMB = 42
     const val THUMB_R = 43
+
+    /**
+     * Changes (added in 3.7): a new folder, a new name, a new place, removal, and a file sent in pieces. Every one of them is refused
+     * unless the owner of the receiving device allowed changes from the sending device (see [TrustedDevice.mayChange]); a device with an
+     * older File Manager answers "Unknown request", so a sender never changes anything it was not clearly allowed to.
+     */
+    const val MKDIR = 44
+    const val MKDIR_R = 45
+    const val RENAME = 46
+    const val RENAME_R = 47
+    const val DELETE = 48
+    const val DELETE_R = 49
+    const val MOVE = 50
+    const val MOVE_R = 51
+    const val PUT = 52
+    const val PUT_R = 53
+
+    /** The last message type of the file protocol; everything from [LIST] up to here is answered by [FileRequestHandler]. */
+    const val LAST = PUT_R
 
     const val MAX_CHUNK = 256 * 1024
     const val PAGE = 1500
@@ -85,7 +105,33 @@ interface HostFiles {
     fun search(path: String, query: String, limit: Int): List<RemoteEntry>
     /** A small JPEG preview of the file at [path], or null when there is none. */
     fun thumbnail(path: String, maxPx: Int): ByteArray? = null
+
+    // ---- Changes (3.7). Only ever called after the owner allowed them for the asking device (see FileRequestHandler). -----------
+
+    /** Whether this host can change anything at all; a read-only host leaves the defaults below, which refuse. */
+    val canChange: Boolean get() = false
+    /** True when [path] lists this phone's storages (internal storage, SD card) rather than files: nothing can be made or removed there. */
+    fun listsStorages(path: String): Boolean = false
+    fun mkdir(parent: String, name: String): RemoteEntry = noChanges()
+    fun rename(path: String, newName: String): RemoteEntry = noChanges()
+    fun move(path: String, newParent: String): RemoteEntry = noChanges()
+    /** Removes [path]. Returns true when it went to a bin it can be restored from, false when it is gone for good. */
+    fun delete(path: String): Boolean = noChanges()
+    /** Starts a new file: nothing is visible under [name] until [HostUpload.commit]. [size] is what the sender says it will send (-1 when unknown). */
+    fun beginUpload(parent: String, name: String, modifiedAt: Long, size: Long): HostUpload = noChanges()
 }
+
+internal fun noChanges(): Nothing = throw StorageException(StorageException.Kind.UNSUPPORTED, "This device can't be changed")
+
+/** A file being received. [abort] leaves no trace; [commit] makes it appear and returns it. */
+interface HostUpload {
+    fun write(bytes: ByteArray)
+    fun commit(): RemoteEntry
+    fun abort()
+}
+
+/** Where a delete goes on the receiving phone: its Recently deleted bin. Returns false when the item cannot be put there. */
+fun interface HostTrash { fun trash(provider: StorageProvider, item: StorageItem): Boolean }
 
 /** Makes a small JPEG preview of a file on this phone (picture, video frame, album art). Android-only, so the app supplies it. */
 fun interface ThumbMaker { fun make(file: java.io.File, maxPx: Int): ByteArray? }
@@ -94,7 +140,8 @@ fun interface ThumbMaker { fun make(file: java.io.File, maxPx: Int): ByteArray? 
 class ProviderHostFiles(
     private val provider: StorageProvider,
     private val hiddenTop: Set<String> = setOf(".UniversalFiles"),
-    private val thumbs: ThumbMaker? = null
+    private val thumbs: ThumbMaker? = null,
+    private val trash: HostTrash? = null
 ) : HostFiles {
 
     private fun check(path: String): String {
@@ -157,6 +204,80 @@ class ProviderHostFiles(
         val item = provider.getItem(idOf(rel)) ?: throw StorageException(StorageException.Kind.NOT_FOUND, "Not found")
         return provider.search(item.itemId, query, limit.coerceIn(1, 500), CancelToken()).filter { relOf(it).split('/').firstOrNull() !in hiddenTop }.map(::entry)
     }
+
+    // ---- Changes ----------------------------------------------------------------------------------------------
+
+    override val canChange: Boolean get() = true
+
+    private fun folder(path: String): StorageItem {
+        val rel = check(path)
+        val item = provider.getItem(idOf(rel)) ?: throw StorageException(StorageException.Kind.NOT_FOUND, "Not found")
+        if (!item.isDirectory) throw StorageException(StorageException.Kind.INVALID, "Not a folder")
+        return item
+    }
+
+    /** A name that is allowed for a new child of [parentRel]: a plain name, and never the app's own hidden folder at the top. */
+    private fun childName(parentRel: String, name: String): String {
+        LocalStorageProvider.checkName(name)
+        if (parentRel.isEmpty() && name in hiddenTop) throw StorageException(StorageException.Kind.INVALID, "That name can't be used")
+        return name
+    }
+
+    /** An existing file or folder that is not the root of this storage. */
+    private fun existing(path: String): Pair<String, StorageItem> {
+        val rel = check(path)
+        if (rel.isEmpty()) throw StorageException(StorageException.Kind.INVALID, "A whole storage can't be changed")
+        val item = provider.getItem(idOf(rel)) ?: throw StorageException(StorageException.Kind.NOT_FOUND, "Not found")
+        return rel to item
+    }
+
+    override fun mkdir(parent: String, name: String): RemoteEntry {
+        val dir = folder(parent)
+        return entry(provider.createDirectory(dir.itemId, childName(relOf(dir), name)))
+    }
+
+    override fun rename(path: String, newName: String): RemoteEntry {
+        val (rel, item) = existing(path)
+        val parentRel = rel.substringBeforeLast('/', "")
+        return entry(provider.rename(item.itemId, childName(parentRel, newName)))
+    }
+
+    override fun move(path: String, newParent: String): RemoteEntry {
+        val (rel, item) = existing(path)
+        val target = folder(newParent)
+        // A top-level name that belongs to the app can never be the destination of a move either.
+        childName(relOf(target), item.name)
+        if (rel.substringBeforeLast('/', "") == relOf(target)) return entry(item)
+        return entry(provider.move(item.itemId, target.itemId))
+    }
+
+    override fun delete(path: String): Boolean {
+        val (_, item) = existing(path)
+        if (trash?.trash(provider, item) == true) return true
+        provider.delete(item.itemId)
+        return false
+    }
+
+    override fun beginUpload(parent: String, name: String, modifiedAt: Long, size: Long): HostUpload {
+        val dir = folder(parent)
+        val clean = childName(relOf(dir), name)
+        if (provider.listChildren(dir.itemId).any { it.name.equals(clean, ignoreCase = true) }) throw StorageException(StorageException.Kind.EXISTS, "\"$clean\" already exists")
+        if (size > 0) {
+            val free = provider.info()?.free ?: -1L
+            if (free in 0 until size) throw StorageException(StorageException.Kind.NO_SPACE, "Not enough free space for ${com.filemanager.app.storage.PathUtil.formatSize(size)}")
+        }
+        val session = provider.openWrite(dir.itemId, clean, null, modifiedAt)
+        return object : HostUpload {
+            override fun write(bytes: ByteArray) {
+                try { session.stream.write(bytes) } catch (e: java.io.IOException) {
+                    val m = e.message.orEmpty()
+                    throw StorageException(if (m.contains("ENOSPC") || m.contains("No space")) StorageException.Kind.NO_SPACE else StorageException.Kind.IO, if (m.contains("ENOSPC") || m.contains("No space")) "Not enough free space" else "Couldn't write the file", e)
+                }
+            }
+            override fun commit(): RemoteEntry = entry(session.commit())
+            override fun abort() = session.abort()
+        }
+    }
 }
 
 /** Something that answers one family of requests from a paired device. */
@@ -166,9 +287,77 @@ interface RequestHandler {
     fun handle(request: Frame, peer: PeerIdentity): Frame
 }
 
-/** Answers file requests from [files]. Read-only by construction: there is no write message in the protocol. */
-class FileRequestHandler(private val files: HostFiles) : RequestHandler {
-    override fun handles(type: Int) = type in Rpc.LIST..Rpc.THUMB_R || type == Rpc.PING
+/**
+ * The files that are being received from paired devices right now, one entry per upload, so the pieces of one file arriving as separate
+ * messages land in the same place. An upload that stops getting pieces is cancelled after [idleMs] and leaves nothing behind.
+ */
+class UploadBook(private val clock: () -> Long = System::currentTimeMillis, private val idleMs: Long = 120_000L, private val maxPerDevice: Int = 4) {
+    class Entry(val deviceId: String, val upload: HostUpload) {
+        @Volatile var written = 0L
+        @Volatile var touched = 0L
+    }
+    private val open = ConcurrentHashMap<String, Entry>()
+
+    fun begin(deviceId: String, key: String, start: () -> HostUpload): Entry {
+        sweep()
+        if (open.containsKey(key)) throw StorageException(StorageException.Kind.INVALID, "That upload is already open")
+        if (open.values.count { it.deviceId == deviceId } >= maxPerDevice) throw StorageException(StorageException.Kind.INVALID, "Too many files are being sent at once")
+        val entry = Entry(deviceId, start()).also { it.touched = clock() }
+        open[key] = entry
+        return entry
+    }
+
+    fun get(key: String): Entry? = open[key]
+
+    fun finish(key: String) { open.remove(key) }
+
+    fun abort(key: String) { open.remove(key)?.let { try { it.upload.abort() } catch (_: Exception) { } } }
+
+    fun abortFor(deviceId: String) { open.entries.filter { it.value.deviceId == deviceId }.forEach { abort(it.key) } }
+
+    fun abortAll() { open.keys.toList().forEach { abort(it) } }
+
+    /** Cancels every upload that has been quiet for too long. */
+    fun sweep() {
+        val now = clock()
+        open.entries.filter { now - it.value.touched > idleMs }.forEach { abort(it.key) }
+    }
+
+    val count: Int get() = open.size
+}
+
+/**
+ * Answers file requests from [files]. Reading is always allowed for a paired device while this phone shares; changing is allowed only for
+ * a device [mayChange] says yes to (the owner's switch). A refused change tells [onChangeAsked], so the owner can be asked right away,
+ * and answers with [RemoteErrors.CHANGES_OFF].
+ */
+class FileRequestHandler(
+    private val files: HostFiles,
+    private val mayChange: (PeerIdentity) -> Boolean = { false },
+    private val onChangeAsked: (PeerIdentity) -> Unit = { },
+    private val uploads: UploadBook = UploadBook()
+) : RequestHandler {
+    override fun handles(type: Int) = type in Rpc.LIST..Rpc.LAST || type == Rpc.PING
+
+    /** "write=1": this device may change files here. "write=ask": it could, once the owner allows it. Missing: nothing here can be changed. */
+    private fun writeField(peer: PeerIdentity, path: String): Map<String, String> {
+        val top = if (path.isEmpty() && files.listsStorages(path)) mapOf("top" to "1") else emptyMap()
+        return when {
+            !files.canChange -> emptyMap()
+            mayChange(peer) -> mapOf("write" to "1") + top
+            else -> mapOf("write" to "ask") + top
+        }
+    }
+
+    private fun requireChange(peer: PeerIdentity) {
+        if (!files.canChange) throw StorageException(StorageException.Kind.UNSUPPORTED, "This device can't be changed")
+        if (!mayChange(peer)) {
+            try { onChangeAsked(peer) } catch (_: Exception) { }
+            throw StorageException(StorageException.Kind.DENIED, RemoteErrors.CHANGES_OFF)
+        }
+    }
+
+    private fun entryReply(type: Int, e: RemoteEntry, extra: Map<String, String> = emptyMap()) = Frame(type, fields = extra, body = EntryCodec.encode(listOf(e)))
 
     override fun handle(request: Frame, peer: PeerIdentity): Frame = when (request.type) {
         Rpc.PING -> Frame(Rpc.PONG)
@@ -176,14 +365,51 @@ class FileRequestHandler(private val files: HostFiles) : RequestHandler {
             val all = files.list(request["path"].orEmpty())
             val from = request.long("from", 0).coerceIn(0, all.size.toLong()).toInt()
             val to = minOf(all.size, from + Rpc.PAGE)
-            Frame(Rpc.LIST_R, fields = mapOf("total" to all.size.toString(), "next" to (if (to < all.size) to.toString() else "")), body = EntryCodec.encode(all.subList(from, to)))
+            Frame(Rpc.LIST_R, fields = mapOf("total" to all.size.toString(), "next" to (if (to < all.size) to.toString() else "")) + writeField(peer, request["path"].orEmpty().trim('/')), body = EntryCodec.encode(all.subList(from, to)))
         }
-        Rpc.STAT -> Frame(Rpc.STAT_R, body = EntryCodec.encode(listOf(files.stat(request["path"].orEmpty()))))
+        Rpc.STAT -> Frame(Rpc.STAT_R, fields = writeField(peer, request["path"].orEmpty().trim('/')), body = EntryCodec.encode(listOf(files.stat(request["path"].orEmpty()))))
         Rpc.READ -> Frame(Rpc.READ_R, body = files.read(request["path"].orEmpty(), request.long("offset", 0), request.long("length", Rpc.MAX_CHUNK.toLong()).coerceAtMost(Rpc.MAX_CHUNK.toLong()).toInt()))
         Rpc.SPACE -> files.space(request["path"].orEmpty()).let { Frame(Rpc.SPACE_R, fields = mapOf("total" to it.first.toString(), "free" to it.second.toString())) }
         Rpc.THUMB -> Frame(Rpc.THUMB_R, body = files.thumbnail(request["path"].orEmpty(), request.long("px", 160).toInt()) ?: Wire.EMPTY)
         Rpc.SEARCH -> Frame(Rpc.SEARCH_R, body = EntryCodec.encode(files.search(request["path"].orEmpty(), request["q"].orEmpty(), request.long("limit", 200).toInt())))
+        Rpc.MKDIR -> { requireChange(peer); entryReply(Rpc.MKDIR_R, files.mkdir(request["path"].orEmpty(), request["name"].orEmpty())) }
+        Rpc.RENAME -> { requireChange(peer); entryReply(Rpc.RENAME_R, files.rename(request["path"].orEmpty(), request["name"].orEmpty())) }
+        Rpc.MOVE -> { requireChange(peer); entryReply(Rpc.MOVE_R, files.move(request["path"].orEmpty(), request["to"].orEmpty())) }
+        Rpc.DELETE -> { requireChange(peer); Frame(Rpc.DELETE_R, fields = mapOf("trashed" to if (files.delete(request["path"].orEmpty())) "1" else "0")) }
+        Rpc.PUT -> put(request, peer)
         else -> throw StorageException(StorageException.Kind.UNSUPPORTED, "Unknown request")
+    }
+
+    /**
+     * One piece of a file. The first piece (offset 0) opens the file, every piece must follow the one before it exactly, and the piece
+     * marked last makes the file appear under its name and answers with it. Anything that goes wrong removes the half-written file.
+     */
+    private fun put(request: Frame, peer: PeerIdentity): Frame {
+        requireChange(peer)
+        val id = request["id"].orEmpty()
+        if (id.isEmpty() || id.length > 64 || id.any { !(it.isLetterOrDigit() || it == '-' || it == '_') }) throw StorageException(StorageException.Kind.INVALID, "Bad upload id")
+        val key = peer.deviceId + "/" + id
+        if (request["abort"] == "1") { uploads.abort(key); return Frame(Rpc.PUT_R) }
+        uploads.sweep()
+        val offset = request.long("offset", 0)
+        val entry = if (offset == 0L) {
+            uploads.begin(peer.deviceId, key) { files.beginUpload(request["path"].orEmpty(), request["name"].orEmpty(), request.long("mtime", 0), request.long("size", -1)) }
+        } else uploads.get(key) ?: throw StorageException(StorageException.Kind.INVALID, "That upload is not open")
+        synchronized(entry) {
+            try {
+                if (entry.written != offset) throw StorageException(StorageException.Kind.INVALID, "A piece of the file arrived out of order")
+                if (request.body.size > Rpc.MAX_CHUNK) throw StorageException(StorageException.Kind.INVALID, "Piece too large")
+                if (request.body.isNotEmpty()) entry.upload.write(request.body)
+                entry.written += request.body.size
+                entry.touched = System.currentTimeMillis()
+                if (request["last"] == "1") {
+                    val done = entry.upload.commit()
+                    uploads.finish(key)
+                    return entryReply(Rpc.PUT_R, done, mapOf("written" to entry.written.toString()))
+                }
+            } catch (t: Throwable) { uploads.abort(key); throw t }
+        }
+        return Frame(Rpc.PUT_R, fields = mapOf("written" to entry.written.toString()))
     }
 }
 
@@ -195,7 +421,7 @@ class SharingOffHandler(
     /** Called when a paired device asks for file contents (not for a ping or a size), so this phone can ask its owner whether to allow it. */
     private val onAsked: (PeerIdentity) -> Unit = { }
 ) : RequestHandler {
-    override fun handles(type: Int) = type in Rpc.LIST..Rpc.THUMB_R || type == Rpc.PING
+    override fun handles(type: Int) = type in Rpc.LIST..Rpc.LAST || type == Rpc.PING
 
     override fun handle(request: Frame, peer: PeerIdentity): Frame {
         if (request.type == Rpc.PING) return Frame(Rpc.PONG)
@@ -209,10 +435,15 @@ object RemoteErrors {
     /** What a phone that is not sharing answers with. Part of the protocol: older phones never send it. */
     const val NOT_SHARING = "not-sharing"
 
+    /** What a phone answers a change with when its owner has not allowed changes from the asking device. Added in 3.7. */
+    const val CHANGES_OFF = "changes-off"
+
     private const val FIX = "open File Manager, go to Settings, Devices, and turn on \"Make this device available\"."
     private const val ASKING = "If File Manager is open on it, it is asking its owner now: tap Allow there, then try again. Otherwise, on it, "
 
     fun explain(e: StorageException, deviceName: String): StorageException = when {
+        e.kind == StorageException.Kind.DENIED && e.message == CHANGES_OFF ->
+            StorageException(StorageException.Kind.DENIED, "$deviceName doesn't allow this device to change its files yet. If File Manager is open on $deviceName it is asking now: tap Allow there, then try again. Otherwise, on $deviceName open Settings, Devices, tap this device and choose \"Allow changes\".", e)
         e.kind == StorageException.Kind.DENIED && e.message == NOT_SHARING ->
             StorageException(StorageException.Kind.DENIED, "$deviceName isn't sharing its files yet. $ASKING$FIX", e)
         // A phone with an older File Manager answers a file request it cannot serve with this wording.

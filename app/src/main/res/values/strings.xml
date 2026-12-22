@@ -1,4 +1,8 @@
 <resources>
     <string name="app_name">File Manager</string>
     <string name="playback_notification_channel">File Manager playback</string>
+    <string name="widget_quick_access_label">Quick access</string>
+    <string name="widget_quick_access_title">Quick access</string>
+    <string name="widget_quick_access_description">Files, folders and storages you chose, one tap away</string>
+    <string name="widget_quick_access_empty">Nothing here yet. In File Manager, select a file or folder, open More and choose Add to widget.</string>
 </resources>

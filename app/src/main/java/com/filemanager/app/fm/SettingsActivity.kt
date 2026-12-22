@@ -99,8 +99,36 @@ class SettingsActivity : AppCompatActivity() {
                     s.viewMode = if (i == 1) ViewMode.GRID else ViewMode.LIST; build()
                 }
             }
+            choiceRow("Open files with", if (s.openWithSystemChoice) "Android's app chooser" else "File Manager's own viewers") {
+                ViewerUi.showChoiceDialog(
+                    this@SettingsActivity, "Open files with",
+                    listOf(
+                        ViewerUi.ChoiceOption("Android's app chooser", detail = "Opens in the app you made the default for that kind of file, otherwise asks"),
+                        ViewerUi.ChoiceOption("File Manager's own viewers", detail = "Always opens inside File Manager")
+                    ),
+                    if (s.openWithSystemChoice) 0 else 1
+                ) { i -> s.openWithSystemChoice = i == 0; build() }
+            }
+            if (s.openWithSystemChoice) {
+                choiceRow("Change the app a file type opens in", "Opens this app's Android settings: Open by default, then Clear defaults") {
+                    try {
+                        startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+                    } catch (_: Exception) { android.widget.Toast.makeText(this@SettingsActivity, "Open Android Settings, Apps, File Manager", android.widget.Toast.LENGTH_LONG).show() }
+                }
+                note("Videos and songs streamed from another device or Google Drive always play in File Manager's own player.")
+            }
             choiceRow("Sort by", FmDialogs.sortLabel(s.sort)) { FmDialogs.sort(this@SettingsActivity, s.sort) { spec -> s.sort = spec; build() } }
             switchRow("Search in all locations", "Off: search only the folder you are in", s.searchAllLocations) { s.searchAllLocations = it }
+        }
+        section("Home screen") {
+            val count = PinStores.quickAccess(this@SettingsActivity).size
+            choiceRow("Quick access widget", if (count == 0) "Nothing added yet" else if (count == 1) "1 item: tap to see or remove" else "$count items: tap to see or remove") {
+                PinActions.manage(this@SettingsActivity); build()
+            }
+            choiceRow("Add the widget to your home screen", if (QuickAccessWidget.isPlaced(this@SettingsActivity)) "It is on a home screen already" else "Shows the files and folders you added") {
+                PinActions.offerWidget(this@SettingsActivity)
+            }
+            note("Files, folders and storages: long-press a storage, or select something in Browse and choose More, then Add to home screen or Add to widget.")
         }
         devicesSection()
         commonSection()
@@ -225,7 +253,7 @@ class SettingsActivity : AppCompatActivity() {
                 choiceRow(d.name, state + if (d.commonStorage) " · shares Common Storage" else "") { DeviceDialogs.manage(this, services, d) { build() } }
             }
             choiceRow("Add device", "Pair another phone or tablet with a QR code") { withNetwork({ startActivity(Intent(this, PairActivity::class.java)) }) }
-            note("Devices find each other on the same Wi-Fi (one phone's hotspot works too). Another phone can only open this one while it is paired and either has File Manager open or \"Make this device available\" is on. A paired phone can read files here; it cannot change or delete them.")
+            note("Devices find each other on the same Wi-Fi (one phone's hotspot works too). Another phone can only open this one while it is paired and either has File Manager open or \"Make this device available\" is on. A paired phone can read and copy files here. It can add, rename, move or delete them only after you allow that for that device (tap it below, then Allow changes); what it deletes goes to Recently deleted first.")
         }
     }
 

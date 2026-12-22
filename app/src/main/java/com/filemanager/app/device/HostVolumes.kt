@@ -83,4 +83,58 @@ class VolumesHostFiles(private val mounts: () -> List<HostMount>) : HostFiles {
         val m = t.mount ?: return null
         return if (t.rest.isEmpty()) null else m.files.thumbnail(t.rest, maxPx)
     }
+
+    // ---- Changes: each one is passed to the storage the path starts with; the list of storages itself can't be changed. ----
+
+    override val canChange: Boolean get() = mounts().any { it.files.canChange }
+
+    /** The root of this phone lists its storages. */
+    override fun listsStorages(path: String): Boolean = path.split('/').none { it.isNotEmpty() }
+
+    private fun inside(path: String): Pair<HostMount, String> {
+        val t = split(path)
+        val m = t.mount
+        if (m == null || t.rest.isEmpty()) throw StorageException(StorageException.Kind.INVALID, "A whole storage can't be changed")
+        return m to t.rest
+    }
+
+    /** A folder in a storage, where the storage itself (empty rest) is fine: new things can be made in it. */
+    private fun folderIn(path: String): Pair<HostMount, String> {
+        val t = split(path)
+        val m = t.mount ?: throw StorageException(StorageException.Kind.INVALID, "Choose a storage first")
+        return m to t.rest
+    }
+
+    override fun mkdir(parent: String, name: String): RemoteEntry {
+        val (m, rest) = folderIn(parent)
+        return prefixed(m, m.files.mkdir(rest, name))
+    }
+
+    override fun rename(path: String, newName: String): RemoteEntry {
+        val (m, rest) = inside(path)
+        return prefixed(m, m.files.rename(rest, newName))
+    }
+
+    override fun move(path: String, newParent: String): RemoteEntry {
+        val (m, rest) = inside(path)
+        val (m2, rest2) = folderIn(newParent)
+        // Between two storages a move is a copy and a removal; the asking device does that itself (it is told this is not supported here).
+        if (m.key != m2.key) throw StorageException(StorageException.Kind.UNSUPPORTED, "Between storages")
+        return prefixed(m, m.files.move(rest, rest2))
+    }
+
+    override fun delete(path: String): Boolean {
+        val (m, rest) = inside(path)
+        return m.files.delete(rest)
+    }
+
+    override fun beginUpload(parent: String, name: String, modifiedAt: Long, size: Long): HostUpload {
+        val (m, rest) = folderIn(parent)
+        val inner = m.files.beginUpload(rest, name, modifiedAt, size)
+        return object : HostUpload {
+            override fun write(bytes: ByteArray) = inner.write(bytes)
+            override fun commit(): RemoteEntry = prefixed(m, inner.commit())
+            override fun abort() = inner.abort()
+        }
+    }
 }

@@ -157,6 +157,8 @@ class VideoViewerActivity : AppCompatActivity() {
     private var prefsApplied = false
     private var subtitleDelayMs = 0L
     private var aspect = VideoLogic.AspectMode.FIT
+    /** Repeat: off, all videos of the queue, or this one. Remembered for videos in general. */
+    private var loopMode = VideoLogic.LoopMode.OFF
 
     // tap-to-skip accumulation
     private val skipAccumulator = VideoLogic.SeekAccumulator()
@@ -242,6 +244,7 @@ class VideoViewerActivity : AppCompatActivity() {
         enterPlayerImmersive()
         applyOrientation(ViewerStateStore.videoOrientation(this))
         orientationState = ViewerStateStore.videoOrientation(this)
+        chrome.setOrientation(orientationState)
         BackPolicy.install(this,
             BackLayer("sheet", { sheet.isShowing }, { sheet.pop() }),
             BackLayer("lock", { locked }, { showUnlockHint() }))
@@ -305,6 +308,9 @@ class VideoViewerActivity : AppCompatActivity() {
             onPrevious = { if (queueIndex > 0) stepQueue(-1) else showFeedback("This is the first video") },
             onNext = { if (queueIndex < queue.size - 1) stepQueue(1) else showFeedback("This is the last video") },
             onLock = { setLocked(true) },
+            onOrientation = { setOrientation(VideoLogic.nextOrientation(orientationState)) },
+            onLoop = { setLoopMode(VideoLogic.LoopMode.next(loopMode, queue.size)) },
+            onAspect = { setAspect(VideoLogic.nextAspect(aspect)) },
             onSettings = { openSettings() },
             onToggleRemaining = { showRemaining = !showRemaining; renderProgress() },
             onScrubStart = { scrubbing = true; handler.removeCallbacks(autoHide) },
@@ -327,6 +333,10 @@ class VideoViewerActivity : AppCompatActivity() {
         rewButton = chrome.rewButton
         ffButton = chrome.ffButton
         chrome.setQueuePosition(queueIndex, queue.size)
+        loopMode = VideoLogic.LoopMode.effective(VideoLogic.LoopMode.of(ViewerStateStore.videoLoop(this)), queue.size)
+        chrome.setLoop(loopMode)
+        chrome.setAspect(aspect)
+        chrome.setOrientation(orientationState)
         frame.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
         frame.addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
@@ -838,11 +848,22 @@ class VideoViewerActivity : AppCompatActivity() {
             VlcEngine.State.PAUSED -> if (!inPip() && !locked) { controlsVisible = true; applyChromeVisibility(); handler.removeCallbacks(autoHide) }
             VlcEngine.State.ENDED -> {
                 ViewerStateStore.saveMediaPosition(this, uri, 0L)
-                if (queueIndex < queue.size - 1) {
-                    showFeedback("Next: " + (FileTypeDetector.getFileName(this, queue[queueIndex + 1]) ?: "video"))
-                    handler.postDelayed({ if (state == VlcEngine.State.ENDED) stepQueue(1) }, 900)
-                } else if (!inPip() && !locked) {
-                    controlsVisible = true; applyChromeVisibility(); handler.removeCallbacks(autoHide)
+                when (VideoLogic.afterEnd(loopMode, queueIndex, queue.size)) {
+                    VideoLogic.AfterEnd.RESTART -> {
+                        // Repeat this video: open it again from the start (what VLC does too), without waiting for a tap.
+                        handler.post { if (state == VlcEngine.State.ENDED && !isFinishing) startCurrent(resume = false) }
+                    }
+                    VideoLogic.AfterEnd.NEXT -> {
+                        showFeedback("Next: " + (FileTypeDetector.getFileName(this, queue[queueIndex + 1]) ?: "video"))
+                        handler.postDelayed({ if (state == VlcEngine.State.ENDED) stepQueue(1) }, 900)
+                    }
+                    VideoLogic.AfterEnd.FIRST -> {
+                        showFeedback("Repeating from the first video")
+                        handler.postDelayed({ if (state == VlcEngine.State.ENDED) stepQueue(-queueIndex) }, 900)
+                    }
+                    VideoLogic.AfterEnd.STOP -> if (!inPip() && !locked) {
+                        controlsVisible = true; applyChromeVisibility(); handler.removeCallbacks(autoHide)
+                    }
                 }
             }
             VlcEngine.State.ERROR -> {
@@ -930,6 +951,7 @@ class VideoViewerActivity : AppCompatActivity() {
         thumbDisabled = false
         subtitleDelayMs = ViewerStateStore.videoSubtitleDelay(this, uri)
         aspect = VideoLogic.AspectMode.of(ViewerStateStore.videoResizeMode(this, uri))
+        chrome.setAspect(aspect)
         errorPanel.visibility = View.GONE
         openRequestedAt = SystemClock.uptimeMillis(); everPlayed = false; gaveUp = false
         renderProgress()
@@ -982,13 +1004,18 @@ class VideoViewerActivity : AppCompatActivity() {
     /** The one place for every playback option, so the picture stays free of toolbars. */
     private fun rootPage() = SheetPanel.Page("Playback settings") {
         buildList {
+            add(SheetPanel.Item.Heading("Playback"))
             add(SheetPanel.Item.Action(R.drawable.ic_speed, "Playback speed", VideoLogic.formatSpeed(engine.rate()), chevron = true) { sheet.push(speedPage()) })
+            add(SheetPanel.Item.Action(if (loopMode == VideoLogic.LoopMode.ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat, "Repeat", loopMode.label, chevron = true) { sheet.push(repeatPage()) })
+            add(SheetPanel.Item.Heading("Picture"))
+            add(SheetPanel.Item.Action(R.drawable.ic_aspect, "Fit or fill", aspect.label.substringBefore(" ("), chevron = true) { sheet.push(aspectPage()) })
+            add(SheetPanel.Item.Action(R.drawable.ic_rotate, "Screen orientation", orientationLabel(orientationState), chevron = true) { sheet.push(orientationPage()) })
+            if (pipAvailable()) add(SheetPanel.Item.Action(R.drawable.ic_pip, "Picture in picture", detail = "Keep watching in a small window") { enterPip() })
+            add(SheetPanel.Item.Heading("Subtitles and sound"))
             add(SheetPanel.Item.Action(R.drawable.ic_subtitles, "Subtitles", subtitleSummary(), chevron = true) { sheet.push(subtitlePage()) })
             // An audio track row only helps when there is more than one to choose from.
             if (engine.audioTracks().count { it.id != -1 } > 1) add(SheetPanel.Item.Action(R.drawable.ic_audio, "Audio track", audioSummary(), chevron = true) { sheet.push(audioPage()) })
-            add(SheetPanel.Item.Action(R.drawable.ic_aspect, "Aspect ratio", aspect.label.substringBefore(" ("), chevron = true) { sheet.push(aspectPage()) })
-            add(SheetPanel.Item.Action(R.drawable.ic_rotate, "Screen orientation", orientationLabel(orientationState), chevron = true) { sheet.push(orientationPage()) })
-            if (pipAvailable()) add(SheetPanel.Item.Action(R.drawable.ic_pip, "Picture in picture", detail = "Keep watching in a small window") { enterPip() })
+            add(SheetPanel.Item.Heading("Controls"))
             add(SheetPanel.Item.Action(R.drawable.ic_lock, "Lock controls", detail = "Ignore touches until unlocked") { setLocked(true) })
         }
     }
@@ -1013,16 +1040,35 @@ class VideoViewerActivity : AppCompatActivity() {
         }
     }
 
-    private fun aspectPage() = SheetPanel.Page("Aspect ratio") {
+    private fun aspectPage() = SheetPanel.Page("Fit or fill") {
         // Fit keeps the true proportions; Fill crops the edges to cover the screen. Stretching distorts, so it is not offered.
         VideoLogic.AspectMode.values().map { m ->
             SheetPanel.Item.Choice(m.label, m == aspect) {
-                aspect = m
-                engine.setAspect(m)
-                ViewerStateStore.saveVideoResizeMode(this, uri, m.ordinal)
+                setAspect(m)
                 sheet.pop()
             }
         }
+    }
+
+    private fun setAspect(m: VideoLogic.AspectMode) {
+        aspect = m
+        engine.setAspect(m)
+        ViewerStateStore.saveVideoResizeMode(this, uri, m.ordinal)
+        chrome.setAspect(m)
+        showFeedback(if (m == VideoLogic.AspectMode.FIT) "Fit to screen" else "Fill the screen")
+    }
+
+    private fun setLoopMode(m: VideoLogic.LoopMode) {
+        loopMode = m
+        ViewerStateStore.saveVideoLoop(this, m.ordinal)
+        chrome.setLoop(m)
+        showFeedback("Repeat: " + m.label)
+    }
+
+    private fun repeatPage() = SheetPanel.Page("Repeat") {
+        val modes = if (queue.size > 1) VideoLogic.LoopMode.values().toList() else listOf(VideoLogic.LoopMode.OFF, VideoLogic.LoopMode.ONE)
+        modes.map { m -> SheetPanel.Item.Choice(m.label, m == loopMode) { setLoopMode(m); sheet.pop() } } +
+            SheetPanel.Item.Note("Repeating a video starts it again from the beginning when it ends. All videos goes through the whole list and then starts over.")
     }
 
     private fun orientationLabel(mode: Int) = when (mode) { 1 -> "Landscape"; 2 -> "Portrait"; else -> "Auto-rotate" }
@@ -1184,6 +1230,7 @@ class VideoViewerActivity : AppCompatActivity() {
         orientationState = mode
         applyOrientation(mode)
         ViewerStateStore.saveVideoOrientation(this, mode)
+        chrome.setOrientation(mode)
         showFeedback(orientationLabel(mode))
     }
 

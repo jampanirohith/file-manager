@@ -113,6 +113,53 @@ object VideoLogic {
         }
     }
 
+    /** The next mode when the Fit / Fill button is pressed: the two modes take turns. */
+    fun nextAspect(current: AspectMode): AspectMode = if (current == AspectMode.FIT) AspectMode.FILL_CROP else AspectMode.FIT
+
+    // ---- orientation ----------------------------------------------------------------------------------------------
+
+    /** 0 follows the sensor, 1 is locked to landscape, 2 to portrait. Each press of the rotate button moves to the next one. */
+    fun nextOrientation(current: Int): Int = (current.coerceIn(0, 2) + 1) % 3
+
+    // ---- repeat ---------------------------------------------------------------------------------------------------
+
+    /** What happens when a video reaches its end: nothing (the queue goes on), the same video again, or the whole queue again. */
+    enum class LoopMode(val label: String) {
+        OFF("Off"),
+        ALL("All videos"),
+        ONE("This video");
+
+        companion object {
+            fun of(i: Int) = values().getOrElse(i) { OFF }
+
+            /**
+             * The next mode when the repeat button is pressed: off, all, this one, off. "All" only exists for a video that was opened
+             * together with others; on its own the choice is just off and this video.
+             */
+            fun next(current: LoopMode, queueSize: Int): LoopMode = when (current) {
+                OFF -> if (queueSize > 1) ALL else ONE
+                ALL -> ONE
+                ONE -> OFF
+            }
+
+            /** A value saved while a queue existed may not fit a lone video: "all" of one video is that video. */
+            fun effective(mode: LoopMode, queueSize: Int): LoopMode = if (mode == ALL && queueSize <= 1) ONE else mode
+        }
+    }
+
+    /** What the player does once a video has ended. */
+    enum class AfterEnd { STOP, NEXT, RESTART, FIRST }
+
+    /** The decision for a video at [index] of [size] that just ended with [mode]. Pure, so the rules are tested without a player. */
+    fun afterEnd(mode: LoopMode, index: Int, size: Int): AfterEnd {
+        val last = index >= size - 1
+        return when (LoopMode.effective(mode, size)) {
+            LoopMode.ONE -> AfterEnd.RESTART
+            LoopMode.ALL -> if (last) AfterEnd.FIRST else AfterEnd.NEXT
+            LoopMode.OFF -> if (last) AfterEnd.STOP else AfterEnd.NEXT
+        }
+    }
+
     // ---- touch gestures -------------------------------------------------------------------------------------
 
     enum class DragAxis { UNDECIDED, HORIZONTAL, VERTICAL }

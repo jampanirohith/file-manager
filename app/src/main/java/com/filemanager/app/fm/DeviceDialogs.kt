@@ -14,6 +14,10 @@ object DeviceDialogs {
         val options = listOf(
             ViewerUi.ChoiceOption("Rename"),
             ViewerUi.ChoiceOption(if (current.commonStorage) "Stop sharing Common Storage" else "Share Common Storage", detail = if (current.commonStorage) "Now shared with this device" else "Not shared with this device"),
+            ViewerUi.ChoiceOption(
+                if (current.mayChange) "Stop allowing changes" else "Allow changes",
+                detail = if (current.mayChange) "It can add, rename, move and delete files on this phone" else "It can only look at and copy files from this phone"
+            ),
             ViewerUi.ChoiceOption("Remove this device", detail = "It can no longer connect. Files already copied stay where they are.")
         )
         ViewerUi.showChoiceDialog(activity, current.name, options, -1) { i ->
@@ -25,7 +29,11 @@ object DeviceDialogs {
                     hub.setCommonStorage(current.deviceId, !current.commonStorage)
                     if (!current.commonStorage) services.main.post { CommonSetup.turnOn(activity, services) { onChanged() } } else services.main.post(onChanged)
                 }
-                2 -> FmDialogs.confirm(activity, "Remove ${current.name}?", "It will no longer be able to connect to this phone, and this phone forgets it. Remove this phone on the other one too.", "Remove") {
+                2 -> if (current.mayChange) services.inBackground { hub.setMayChange(current.deviceId, false); services.main.post(onChanged) } else FmDialogs.confirm(
+                    activity, "Allow ${current.name} to change files?",
+                    "It will be able to add, rename, move and delete files on this phone, from its own File Manager. What it deletes goes to Recently deleted here first. You can switch this off again here at any time.", "Allow"
+                ) { services.inBackground { hub.setMayChange(current.deviceId, true); services.main.post(onChanged) } }
+                3 -> FmDialogs.confirm(activity, "Remove ${current.name}?", "It will no longer be able to connect to this phone, and this phone forgets it. Remove this phone on the other one too.", "Remove") {
                     services.inBackground { hub.remove(current.deviceId); services.main.post(onChanged) }
                 }
             }

@@ -321,6 +321,7 @@ class BrowseScreen(
         addView(bannerAction)
     }
     private var bannerJobId = 0L
+    private val transferTouches = HashMap<Long, List<Pair<String, String>>>()
     private val hideBanner = Runnable { banner.visibility = View.GONE }
 
     private val selectBar = LinearLayout(activity).apply {
@@ -606,8 +607,9 @@ class BrowseScreen(
             val count = if (countNow) { counted++; provider.childCount(item.itemId) } else -1
             Entry(item, PathUtil.subtitle(item, count, now) + stateNote(item)).also { if (item.isDirectory && !countNow && uncounted.size < FOLDER_COUNTS_AFTER) uncounted += it }
         }
-        // A paired device is read-only by design, so what it may do is known without asking it (one round trip fewer for every folder).
-        val caps = if (provider.kind == LocationKind.DEVICE) Capabilities.READ_ONLY else provider.getItem(fid)?.capabilities ?: Capabilities.NONE
+        // A paired device has just said (in the listing above) whether it lets this phone change its files, so what a folder allows is known
+        // without asking again: new folders and pasting are offered only where the other device accepts changes (or will ask its owner).
+        val caps = if (provider is com.filemanager.app.device.RemoteDeviceProvider) provider.folderCapabilities(fid) else provider.getItem(fid)?.capabilities ?: Capabilities.NONE
         if (provider.kind == LocationKind.DEVICE || provider.kind == LocationKind.DRIVE) {
             services.listings.put(provider.id, fid, chain, all)
             if (provider.kind == LocationKind.DEVICE && pending == null) prefetchFolders(provider, all)
@@ -694,7 +696,9 @@ class BrowseScreen(
         for (provider in registry.all().sortedBy { order.indexOf(it.kind) }) {
             val root = try { provider.getItem(provider.rootId) } catch (_: Exception) { null }
             val caps = root?.capabilities ?: Capabilities.READ_ONLY
-            val canWrite = caps.has(Capability.CREATE)
+            // Another device's top level only lists its storages, so whether it takes changes is known from what it last said; a device not
+            // asked yet is tried (the folder inside decides), and only one known to be unchangeable is greyed out.
+            val canWrite = caps.has(Capability.CREATE) || (provider is com.filemanager.app.device.RemoteDeviceProvider && provider.changeState != com.filemanager.app.device.ChangeState.NO)
             val item = StorageItem(provider.id, provider.rootId, null, provider.label, true, capabilities = caps, sourceLabel = provider.label, isVirtual = provider.kind != LocationKind.PHONE && provider.kind != LocationKind.REMOVABLE)
             val note = when (provider.kind) {
                 LocationKind.PHONE, LocationKind.REMOVABLE -> (sizes[provider.id] ?: services.space.known(provider.id))?.takeIf { it.total > 0 }?.let { "${PathUtil.formatCapacity(it.free)} free of ${PathUtil.formatCapacity(it.total)}" } ?: "Storage"
@@ -708,7 +712,7 @@ class BrowseScreen(
             }
             val disabled = pend != null && !canWrite
             val shown = if (disabled) {
-                if (provider.kind == LocationKind.DEVICE) "Can't copy into another device. Copy into Common Storage to send files" else "Can't be changed"
+                if (provider.kind == LocationKind.DEVICE) "Can't copy into this device: its File Manager is too old to be changed from here" else "Can't be changed"
             } else note
             rows += Entry(item, shown, storageKind = provider.kind, disabled = disabled)
         }
@@ -1055,6 +1059,11 @@ class BrowseScreen(
     }
 
     override fun onLongClick(entry: Entry) {
+        // A storage in the list of storages can't be selected, but it can be put on the home screen or in the widget.
+        if (pending == null && inStorages() && !entry.disabled && entry.storageKind != null) {
+            PinActions.storageOptions(activity, entry.item.storageId, entry.item.name.ifBlank { "Storage" }, { onClick(entry) })
+            return
+        }
         if (pending != null || inStorages() || entry.disabled || entry.album != null) return
         selecting = true
         toggle(entry)
@@ -1082,7 +1091,7 @@ class BrowseScreen(
             // Neighbours in the same listing become the collection a picture or video viewer can swipe through.
             val files = shown.filter { !it.item.isDirectory && it.item.storageId == entry.item.storageId }.mapNotNull { provider.localFile(it.item.itemId) }
             val index = files.indexOfFirst { it.path == provider.localFile(entry.item.itemId)?.path }
-            if (index >= 0) ViewerOpenCoordinator.openLocal(activity, files, index) { toast(it) }
+            if (index >= 0) ViewerOpenCoordinator.openLocal(activity, files, index, { toast(it) }, services.settings.openWithSystemChoice)
             return
         }
         // A file that was saved offline opens from this phone with or without a connection, together with the other saved files of its folder.
@@ -1093,13 +1102,13 @@ class BrowseScreen(
             if (mine != null) {
                 val files = shown.filter { !it.item.isDirectory && it.item.storageId == entry.item.storageId }.mapNotNull { copyOf(it.item) }
                 val index = files.indexOfFirst { it.path == mine.path }
-                ViewerOpenCoordinator.openLocal(activity, files.ifEmpty { listOf(mine) }, index.coerceAtLeast(0)) { toast(it) }
+                ViewerOpenCoordinator.openLocal(activity, files.ifEmpty { listOf(mine) }, index.coerceAtLeast(0), { toast(it) }, services.settings.openWithSystemChoice)
                 return
             }
         }
         if (entry.unavailable) return toast("Connect to ${provider.label} to open this file")
         // A file of a saved view that was opened before is still on this phone.
-        if (savedAt > 0) OpenCache.cachedCopy(activity, provider.id, entry.item)?.let { copy -> ViewerOpenCoordinator.openLocal(activity, listOf(copy), 0) { toast(it) }; return }
+        if (savedAt > 0) OpenCache.cachedCopy(activity, provider.id, entry.item)?.let { copy -> ViewerOpenCoordinator.openLocal(activity, listOf(copy), 0, { toast(it) }, services.settings.openWithSystemChoice); return }
         // A video or a song on another phone or in Drive plays as it arrives.
         if (savedAt == 0L && StreamOpen.canStream(provider, entry.item)) {
             toast("Starting…")
@@ -1107,7 +1116,8 @@ class BrowseScreen(
             return
         }
         // A picture of another phone or of Drive opens with the other pictures of its folder, to swipe through like on this phone.
-        if (savedAt == 0L && FileClassifier.byName(entry.item.name) == FileType.IMAGE && (provider.kind == LocationKind.DEVICE || provider.kind == LocationKind.DRIVE)) {
+        // (With Android's own chooser in charge the picture is copied and handed over alone: another app cannot fetch the rest of the folder.)
+        if (savedAt == 0L && !services.settings.openWithSystemChoice && FileClassifier.byName(entry.item.name) == FileType.IMAGE && (provider.kind == LocationKind.DEVICE || provider.kind == LocationKind.DRIVE)) {
             val pictures = shown.map { it.item }.filter { !it.isDirectory && it.storageId == entry.item.storageId && FileClassifier.byName(it.name) == FileType.IMAGE }
             val at = pictures.indexOfFirst { it.itemId == entry.item.itemId }
             if (at >= 0 && pictures.size > 1) { downloadAndOpen(provider, entry.item, pictures, at); return }
@@ -1147,7 +1157,7 @@ class BrowseScreen(
                     }
                 } else services.main.post {
                     if (!tiny) hideProgress()
-                    if (!activity.isFinishing && !cancel.cancelled) ViewerOpenCoordinator.openLocal(activity, listOf(local), 0) { toast(it) }
+                    if (!activity.isFinishing && !cancel.cancelled) ViewerOpenCoordinator.openLocal(activity, listOf(local), 0, { toast(it) }, services.settings.openWithSystemChoice)
                 }
             } catch (e: StorageException) {
                 services.main.post { if (!tiny) hideProgress(); if (e.kind != StorageException.Kind.CANCELLED) toast(e.message ?: "Couldn't open this file") }
@@ -1230,6 +1240,9 @@ class BrowseScreen(
                     rows += SelectionActions.offlineRows(activity, services, listOf(here), { load() }, chain.dropLast(1).map { it.itemId })
                         .map { r -> MenuAction(r.id, if (r.id == "offline_save") "Save this folder offline" else r.title, r.iconRes, r.group, r.subtitle, r.enabled, r.destructive, r.onClick) }
                 }
+                // The folder on screen can be put on the home screen or in the Quick access widget.
+                if (category == null && !searching && chain.isNotEmpty()) rows += PinActions.menuRows(activity, services, listOf(chain.last()), {})
+                    .map { r -> MenuAction(r.id, if (r.id == "pin_home") "Add this folder to home screen" else "Add this folder to widget", r.iconRes, r.group, r.subtitle, r.enabled, r.destructive, r.onClick) }
                 rows += MenuAction("sort", "Sort by", R.drawable.ic_sort, MenuGroup.FILE) { FmDialogs.sort(activity, effectiveSort()) { spec -> setSort(spec) } }
                 if (!albumGrid()) rows += MenuAction("view", if (grid) "List view" else "Grid view", if (grid) R.drawable.ic_list else R.drawable.ic_grid, MenuGroup.VIEWER) { toggleView() }
                 rows += MenuAction("hidden", if (settings.showHidden) "Hide hidden files" else "Show hidden files", R.drawable.ic_visibility, MenuGroup.VIEWER) {
@@ -1264,8 +1277,22 @@ class BrowseScreen(
     private fun runOp(failure: String, op: () -> Unit) {
         io.execute {
             val error = try { op(); null } catch (e: StorageException) { e.message } catch (e: Exception) { e.message ?: "Something went wrong" }
-            services.main.post { if (error != null) toast("$failure: $error"); clearSelectionSilently(); load() }
+            services.main.post { if (error != null) toast("$failure: $error"); forgetSavedHere(); clearSelectionSilently(); load() }
         }
+    }
+
+    /**
+     * The folder on screen was just changed on another device: its saved view (shown first while the device is asked again) is now out of
+     * date, so it is dropped and the folder is read live. Without this a removed file would reappear for a moment.
+     */
+    private fun forgetSavedHere() {
+        val pid = providerId ?: return
+        val fid = folderId ?: return
+        if (registry.get(pid)?.kind == LocationKind.DEVICE) services.listings.remove(pid, fid)
+    }
+
+    private fun forgetSaved(touched: List<Pair<String, String>>) {
+        for ((pid, fid) in touched) if (registry.get(pid)?.kind == LocationKind.DEVICE) services.listings.remove(pid, fid)
     }
 
     private fun showDetails(items: List<StorageItem>) {
@@ -1391,6 +1418,8 @@ class BrowseScreen(
             kinds == setOf(com.filemanager.app.storage.LocationKind.COMMON) ->
                 "They are deleted from every device that shares Common Storage. Each device keeps them in Recently deleted for 30 days."
             kinds == setOf(com.filemanager.app.storage.LocationKind.DRIVE) -> "They move to the trash in Google Drive, where they stay for 30 days."
+            kinds == setOf(com.filemanager.app.storage.LocationKind.DEVICE) ->
+                "They are deleted on ${registry.get(items[0].storageId)?.label ?: "that device"}. Where it can, that device keeps them in its Recently deleted for 30 days."
             else -> "This can't be undone."
         }
         FmDialogs.confirm(activity, "Delete $what?", message, "Delete") { performDelete(items) }
@@ -1411,6 +1440,7 @@ class BrowseScreen(
             }
             services.main.post {
                 toast(when { failed == 0 -> if (items.size == 1) "Deleted" else "Deleted ${items.size} items"; failed == items.size -> "Couldn't delete: $firstError"; else -> "$failed couldn't be deleted: $firstError" })
+                forgetSaved(items.map { it.storageId to it.parentId.orEmpty() })
                 clearSelectionSilently(); load()
             }
         }
@@ -1478,6 +1508,8 @@ class BrowseScreen(
         pending = null
         val id = services.transfers.submit(TransferRequest(pend.kind, pend.source, pend.items, dest, folder, policy))
         bannerJobId = id
+        // Folders of another device that this transfer changes: their saved views are dropped when it ends (see onTransfer).
+        transferTouches[id] = listOf(dest.id to folder) + if (pend.kind == TransferKind.MOVE) pend.items.map { pend.source.id to it.parentId.orEmpty() }.distinct() else emptyList()
         TransferService.start(activity)
         adapter.notifyDataSetChanged()
         renderHeader()
@@ -1500,6 +1532,7 @@ class BrowseScreen(
                 if (status.itemsDone > 0 && now - lastReported > 1500) { lastReported = now }
             }
             TransferState.FAILED -> {
+                transferTouches[status.id]?.let { forgetSaved(it) }
                 bannerAction.text = "Retry"
                 bannerAction.setOnClickListener { services.transfers.retry(status.id); }
                 bannerAction.visibility = View.VISIBLE
@@ -1507,6 +1540,7 @@ class BrowseScreen(
                 services.main.postDelayed(hideBanner, 8000)
             }
             TransferState.DONE, TransferState.CANCELLED -> {
+                transferTouches.remove(status.id)?.let { forgetSaved(it) }
                 bannerAction.visibility = View.GONE
                 load()
                 services.main.postDelayed(hideBanner, 3000)

@@ -21,6 +21,8 @@ enum class FileType {
     OFFICE,
     /** ZIP-based packages that are not browsed as folders by default: EPUB, APK, JAR. */
     PACKAGE,
+    /** 3D models: glTF/GLB, OBJ, STL, PLY, Collada (DAE), 3MF and FBX. Shown in the 3D viewer (see ModelViewerActivity). */
+    MODEL_3D,
     /** Archives this build cannot open (tar, gz, rar, cbr, cb7 ...). */
     ARCHIVE_OTHER,
     UNKNOWN

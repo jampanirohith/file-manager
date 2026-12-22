@@ -132,10 +132,10 @@ class OtherStoragesTest {
         assertEquals(listOf("ok.txt"), r.listChildren(sdKey).map { it.name })
     }
 
-    @Test fun theOtherDeviceCannotBeChangedFromHere() {
+    @Test fun theOtherDeviceIsNotChangedUntilItsOwnerAllowsIt() {
         val r = remote()
-        expectOneOf(setOf(StorageException.Kind.UNSUPPORTED)) { r.createDirectory(sdKey, "x") }
-        expectOneOf(setOf(StorageException.Kind.UNSUPPORTED)) { r.delete("$sdKey/ok.txt") }
+        expectOneOf(setOf(StorageException.Kind.DENIED)) { r.createDirectory(sdKey, "x") }
+        expectOneOf(setOf(StorageException.Kind.DENIED)) { r.delete("$sdKey/ok.txt") }
         assertFalse(File(sdRoot, "x").exists())
     }
 

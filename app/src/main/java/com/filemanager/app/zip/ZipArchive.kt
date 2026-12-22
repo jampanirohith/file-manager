@@ -30,9 +30,19 @@ class ZipEntryInfo(
     val flags: Int,
     val modifiedMillis: Long,
     val externalAttributes: Long,
-    val versionMadeBy: Int
+    val versionMadeBy: Int,
+    /** The time of day as ZIP stores it; ZipCrypto's password check uses its top byte when the sizes were written after the data. */
+    val dosTime: Int = 0,
+    /** Set for WinZip AES entries (method 99): their real compression method and key size. */
+    val aes: ZipAesInfo? = null
 ) {
     val encrypted: Boolean get() = (flags and 1) != 0 || method == 99
+
+    /** "Strong encryption" (PKWARE's certificate-based scheme, flag bit 6) is not something this reader can open. */
+    val unsupportedEncryption: Boolean get() = (flags and 0x40) != 0 || (method == 99 && aes == null)
+
+    /** How the data is compressed once decrypted: the entry's method, or the one named in the AES field. */
+    val actualMethod: Int get() = aes?.actualMethod ?: method
 
     /** Unix symlink bit in the external attributes (created on a Unix host). */
     val isSymlink: Boolean
@@ -66,8 +76,9 @@ class ZipArchive private constructor(
      * Opens the uncompressed content of [entry]. The stream throws [ZipLimitException] if the entry
      * inflates to more than [maxBytes] (guarding against forged size fields and archive bombs).
      */
-    fun open(entry: ZipEntryInfo, maxBytes: Long = Long.MAX_VALUE): InputStream {
-        if (entry.encrypted) throw ZipEncryptedException("\"${entry.name}\" is password-protected")
+    fun open(entry: ZipEntryInfo, maxBytes: Long = Long.MAX_VALUE, password: CharArray? = null): InputStream {
+        if (entry.encrypted && entry.unsupportedEncryption) throw ZipFormatException("\"${entry.name}\" uses an encryption method this viewer can't open")
+        if (entry.encrypted && (password == null || password.isEmpty())) throw ZipEncryptedException("\"${entry.name}\" is password-protected")
         if (entry.isDirectory) return ByteArrayInputStream(ByteArray(0))
         val header = source.readBytes(entry.localHeaderOffset, 30)
         if (header.size < 30) throw ZipFormatException("Truncated local header for ${entry.name}")
@@ -81,16 +92,41 @@ class ZipArchive private constructor(
         val raw = SourceStream(source, dataStart, dataEnd)
         val declared = if (entry.size >= 0) entry.size else Long.MAX_VALUE
         val cap = minOf(maxBytes, declared)
-        return when (entry.method) {
-            0 -> LimitedStream(raw, minOf(maxBytes, entry.compressedSize))
-            8 -> LimitedStream(InflateStream(raw), cap)
-            else -> throw ZipFormatException("Unsupported compression method ${entry.method}")
+        // Decrypting comes first, then inflating, then (for ZipCrypto, which has no integrity check of its own) the checksum.
+        val stored: InputStream
+        var storedLimit = entry.compressedSize
+        var checksum = !entry.encrypted || entry.aes?.keepsCrc == true
+        if (!entry.encrypted) {
+            stored = raw
+        } else {
+            val bytes = ZipDecryption.bytesOf(password!!)
+            try {
+                val aes = entry.aes
+                if (aes != null) {
+                    stored = ZipDecryption.aes(raw, aes, bytes, entry.compressedSize)
+                    storedLimit = entry.compressedSize - aes.saltBytes - 2 - 10
+                } else {
+                    // The check byte is the top byte of the CRC, or of the time for a writer that did not know the CRC yet (flag bit 3).
+                    val check = if ((entry.flags and 0x08) != 0) intArrayOf((entry.dosTime ushr 8) and 0xFF, ((entry.crc ushr 24) and 0xFF).toInt()) else intArrayOf(((entry.crc ushr 24) and 0xFF).toInt())
+                    stored = ZipDecryption.traditional(raw, bytes, check)
+                    storedLimit = entry.compressedSize - 12
+                    checksum = true
+                }
+            } catch (e: IOException) { raw.close(); throw e } finally { java.util.Arrays.fill(bytes, 0) }
         }
+        val method = entry.actualMethod
+        var plain: InputStream = when (method) {
+            0 -> LimitedStream(stored, minOf(maxBytes, storedLimit))
+            8 -> LimitedStream(InflateStream(stored), cap)
+            else -> throw ZipFormatException("Unsupported compression method $method")
+        }
+        if (entry.encrypted && checksum && entry.crc != 0L) plain = ZipDecryption.CrcCheckStream(plain, entry.crc)
+        return plain
     }
 
-    fun readBytes(entry: ZipEntryInfo, maxBytes: Long): ByteArray {
+    fun readBytes(entry: ZipEntryInfo, maxBytes: Long, password: CharArray? = null): ByteArray {
         if (entry.size > maxBytes) throw ZipLimitException("\"${entry.name}\" is larger than the ${maxBytes / (1024 * 1024)} MB limit")
-        open(entry, maxBytes).use { input ->
+        open(entry, maxBytes, password).use { input ->
             val out = java.io.ByteArrayOutputStream(if (entry.size in 1..maxBytes) entry.size.toInt() else 8192)
             val buf = ByteArray(32 * 1024)
             while (true) {
@@ -265,6 +301,7 @@ class ZipArchive private constructor(
                 if (next > cd.size) break
 
                 var unicodeName: String? = null
+                var aesInfo: ZipAesInfo? = null
                 var q = extraStart
                 val extraEnd = extraStart + extraLen
                 while (q + 4 <= extraEnd) {
@@ -277,6 +314,9 @@ class ZipArchive private constructor(
                         if (uncompSize == 0xFFFFFFFFL && z + 8 <= dataAt + len) { uncompSize = bb.getLong(z); z += 8 }
                         if (compSize == 0xFFFFFFFFL && z + 8 <= dataAt + len) { compSize = bb.getLong(z); z += 8 }
                         if (localOffset == 0xFFFFFFFFL && z + 8 <= dataAt + len) { localOffset = bb.getLong(z); z += 8 }
+                    } else if (id == 0x9901 && len >= 7) {
+                        // WinZip AES: version (1 = AE-1, 2 = AE-2), "AE", strength (1/2/3 = 128/192/256 bit), the real compression method.
+                        aesInfo = ZipAesInfo(bb.getShort(dataAt).toInt() and 0xFFFF, cd[dataAt + 4].toInt() and 0xFF, bb.getShort(dataAt + 5).toInt() and 0xFFFF)
                     } else if (id == 0x7075 && len >= 5 && cd[dataAt].toInt() == 1) {
                         unicodeName = String(cd, dataAt + 5, len - 5, Charsets.UTF_8)
                     }
@@ -299,7 +339,9 @@ class ZipArchive private constructor(
                         flags = flags,
                         modifiedMillis = dosToMillis(dosDate, dosTime),
                         externalAttributes = extAttr,
-                        versionMadeBy = madeBy
+                        versionMadeBy = madeBy,
+                        dosTime = dosTime,
+                        aes = aesInfo?.takeIf { it.strengthCode in 1..3 }
                     )
                 )
                 p = next
@@ -381,7 +423,7 @@ object ZipSafety {
     }
 
     fun entryProblem(entry: ZipEntryInfo): String? {
-        if (entry.encrypted) return "\"${entry.name.substringAfterLast('/')}\" is password-protected, which isn't supported."
+        if (entry.encrypted && entry.unsupportedEncryption) return "\"${entry.name.substringAfterLast('/')}\" uses an encryption method that isn't supported."
         if (entry.size > MAX_EXTRACT_ENTRY_BYTES) return "\"${entry.name.substringAfterLast('/')}\" is too large to extract."
         val comp = entry.compressedSize.coerceAtLeast(1)
         if (entry.size > 128L * 1024 * 1024 && entry.size.toDouble() / comp > MAX_RATIO) return "\"${entry.name.substringAfterLast('/')}\" expands more than ${MAX_RATIO.toInt()}x and was skipped."

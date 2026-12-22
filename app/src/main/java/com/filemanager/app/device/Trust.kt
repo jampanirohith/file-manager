@@ -2,16 +2,21 @@ package com.filemanager.app.device
 
 import java.util.concurrent.ConcurrentHashMap
 
-/** A phone or tablet this device has been paired with. [commonStorage] is whether it takes part in Common Storage sync. */
+/**
+ * A phone or tablet this device has been paired with. [commonStorage] is whether it takes part in Common Storage sync.
+ * [mayChange] is whether it may change files on THIS device (new folder, rename, move, delete, send files); the default is no,
+ * and only the owner of this device turns it on, per paired device.
+ */
 data class TrustedDevice(
     val deviceId: String,
     val name: String,
     val publicKey: ByteArray,
     val pairedAt: Long,
-    val commonStorage: Boolean = true
+    val commonStorage: Boolean = true,
+    val mayChange: Boolean = false
 ) {
     override fun equals(other: Any?) = other is TrustedDevice && other.deviceId == deviceId && other.name == name && other.publicKey.contentEquals(publicKey) &&
-        other.pairedAt == pairedAt && other.commonStorage == commonStorage
+        other.pairedAt == pairedAt && other.commonStorage == commonStorage && other.mayChange == mayChange
     override fun hashCode() = deviceId.hashCode()
 }
 
@@ -34,7 +39,7 @@ class MemoryTrustStore : TrustStore {
 /** A tab-separated text form, one device per line, so the store can live in one preference string and be unit tested without Android. */
 object TrustCodec {
     fun encode(devices: List<TrustedDevice>): String = devices.joinToString("\n") {
-        listOf(it.deviceId, Crypto.b64(it.name.toByteArray()), Crypto.b64(it.publicKey), it.pairedAt.toString(), if (it.commonStorage) "1" else "0").joinToString("\t")
+        listOf(it.deviceId, Crypto.b64(it.name.toByteArray()), Crypto.b64(it.publicKey), it.pairedAt.toString(), if (it.commonStorage) "1" else "0", if (it.mayChange) "1" else "0").joinToString("\t")
     }
 
     /** Never throws: a damaged line is skipped, and a device is accepted only if its id really is the hash of its key. */
@@ -46,7 +51,8 @@ object TrustCodec {
                 if (p.size < 5) return@mapNotNull null
                 val key = Crypto.unb64(p[2])
                 if (Crypto.deviceId(key) != p[0]) return@mapNotNull null
-                TrustedDevice(p[0], String(Crypto.unb64(p[1])), key, p[3].toLong(), p[4] == "1")
+                // The sixth field (may change files) came with 3.7; a device saved by an older version has none and may not.
+                TrustedDevice(p[0], String(Crypto.unb64(p[1])), key, p[3].toLong(), p[4] == "1", p.getOrNull(5) == "1")
             } catch (_: Exception) { null }
         }
     }

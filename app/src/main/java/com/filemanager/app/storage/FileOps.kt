@@ -108,7 +108,8 @@ object FileOps {
             return session.commit().also { existing.add(it) }
         } catch (e: Throwable) {
             session.abort()
-            throw if (e is StorageException) e else if (e is java.io.IOException) StorageException(
+            // A provider that sends the file somewhere (another device) reports what really went wrong inside an I/O error: pass that on as it is.
+            throw if (e is StorageException) e else if (e is java.io.IOException && e.cause is StorageException) (e.cause as StorageException) else if (e is java.io.IOException) StorageException(
                 if (e.message.orEmpty().contains("ENOSPC") || e.message.orEmpty().contains("No space")) StorageException.Kind.NO_SPACE else StorageException.Kind.IO,
                 e.message ?: "I/O error", e) else e
         }

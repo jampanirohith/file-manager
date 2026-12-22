@@ -67,10 +67,11 @@ class PdfOutlineTest {
         assertEquals(2, r.info.pageCount)
     }
 
-    @Test fun encryptedFileIsReportedHonestlyNotGuessed() {
+    @Test fun aFileLockedOnlyAgainstCopyingIsReadLikeAnyOther() {
+        // encrypted.pdf has an owner password but no user password, so it opens without asking (its pages are the point here)
         val r = PdfOutlineReader.read(open("encrypted.pdf"))
-        assertTrue(r is PdfOutlineResult.Unavailable)
-        assertTrue((r as PdfOutlineResult.Unavailable).reason.contains("encrypted"))
+        assertTrue(r.toString(), r is PdfOutlineResult.Ready)
+        assertEquals(6, (r as PdfOutlineResult.Ready).info.pageCount)
     }
 
     @Test fun garbageDoesNotThrow() {

@@ -1,5 +1,6 @@
 package com.filemanager.app
 
+import com.filemanager.app.pdf.PdfSecurity
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -13,7 +14,8 @@ import java.util.zip.Inflater
  * small read-only reader of the file structure: classic and stream cross-reference tables, object
  * streams (FlateDecode with PNG predictors), the page tree, direct and named destinations and GoTo
  * actions. It never executes anything in the file and gives up cleanly on what it cannot read
- * (encrypted files, exotic filters, damaged cross-reference data).
+ * (exotic filters, damaged cross-reference data, protection it does not know). Password-protected files are read once opened with
+ * their password (or without one, when only the owner password is set).
  *
  * Only entries that really exist in the file are returned; nothing is inferred from page text.
  */
@@ -60,8 +62,8 @@ sealed class PdfOutlineResult {
 
 object PdfOutlineReader {
 
-    fun read(source: PdfByteSource): PdfOutlineResult = try {
-        PdfReaderImpl(source).run()
+    fun read(source: PdfByteSource, password: String? = null): PdfOutlineResult = try {
+        PdfReaderImpl(source).run(password)
     } catch (e: PdfReaderImpl.Unsupported) {
         PdfOutlineResult.Unavailable(e.message ?: "unsupported")
     } catch (e: Exception) {
@@ -86,10 +88,13 @@ internal class PdfReaderImpl(private val src: PdfByteSource) {
     private class ObjStm(val data: ByteArray, val first: Int, val numbers: IntArray, val offsets: IntArray)
 
     private var catalogCache: Map<String, Any?>? = null
+    /** Set by [unlock] for a password-protected file: strings and streams are then decrypted as they are read. */
+    private var security: PdfSecurity? = null
+    private var encryptObject = -1
     private var pageMap: HashMap<Int, Int>? = null
     private var pageCountFromTree = 0
 
-    fun run(): PdfOutlineResult {
+    fun run(password: String? = null): PdfOutlineResult {
         val head = src.read(0, 1024)
         val headText = String(head, StandardCharsets.ISO_8859_1)
         if (!headText.contains("%PDF-")) throw Unsupported("This is not a PDF file.")
@@ -98,7 +103,7 @@ internal class PdfReaderImpl(private val src: PdfByteSource) {
         val start = findStartXref()
         loadXrefChain(start)
         val tr = trailer ?: throw Unsupported("This PDF has no readable cross-reference data.")
-        if (tr.containsKey("Encrypt")) throw Unsupported("This PDF is encrypted; its contents list can't be read.")
+        if (unlock(password) == Unlock.NEEDS_PASSWORD) throw Unsupported("This PDF is password-protected; its contents list can't be read.")
 
         val catalog = asDict(resolve(tr["Root"])) ?: throw Unsupported("This PDF has no document catalog.")
         catalogCache = catalog
@@ -135,14 +140,61 @@ internal class PdfReaderImpl(private val src: PdfByteSource) {
     )
 
     /** Opens the file structure for content access. Throws [Unsupported] for non-PDFs and encrypted files. */
-    internal fun openForContent() {
+    internal fun openForContent(password: String? = null) {
+        loadStructure()
+        val tr = trailer ?: throw Unsupported("This PDF has no readable cross-reference data.")
+        if (unlock(password) == Unlock.NEEDS_PASSWORD) throw Unsupported("This PDF is password-protected.")
+        catalogCache = asDict(resolve(tr["Root"])) ?: throw Unsupported("This PDF has no document catalog.")
+    }
+
+    /** Reads the cross-reference data and the trailer (nothing is decrypted yet). Throws [Unsupported] for a file that is not a PDF. */
+    internal fun loadStructure() {
         val head = src.read(0, 1024)
         if (!String(head, StandardCharsets.ISO_8859_1).contains("%PDF-")) throw Unsupported("This is not a PDF file.")
         loadXrefChain(findStartXref())
-        val tr = trailer ?: throw Unsupported("This PDF has no readable cross-reference data.")
-        if (tr.containsKey("Encrypt")) throw Unsupported("This PDF is encrypted.")
-        catalogCache = asDict(resolve(tr["Root"])) ?: throw Unsupported("This PDF has no document catalog.")
+        if (trailer == null) throw Unsupported("This PDF has no readable cross-reference data.")
     }
+
+    internal enum class Unlock { PLAIN, OPENED, NEEDS_PASSWORD }
+
+    /**
+     * Prepares a password-protected file for reading. A file that is not protected is [Unlock.PLAIN]. A protected one is opened with
+     * [password] (either of its two passwords), or with the empty password when none is given, which is how a PDF that is only locked
+     * against printing or copying opens without asking. A wrong or missing password gives [Unlock.NEEDS_PASSWORD]; a protection scheme this
+     * reader does not know throws [Unsupported].
+     */
+    internal fun unlock(password: String?): Unlock {
+        val tr = trailer ?: throw Unsupported("This PDF has no readable cross-reference data.")
+        val ref = tr["Encrypt"] ?: return Unlock.PLAIN
+        if (security != null) return Unlock.OPENED
+        encryptObject = (ref as? PRef)?.num ?: -1
+        val encrypt = asDict(resolve(ref)) ?: throw Unsupported("This PDF's protection data can't be read.")
+        val id = ((resolve(tr["ID"]) as? List<*>)?.firstOrNull()?.let { resolve(it) } as? PString)?.bytes ?: ByteArray(0)
+        // No password given means the empty one, which opens a file that is only locked against printing or copying.
+        return try {
+            security = PdfSecurity.open(encrypt, { resolve(it) }, id, if (password.isNullOrEmpty()) emptyList() else listOf(password))
+            objects.clear(); objStreams.clear(); catalogCache = null
+            Unlock.OPENED
+        } catch (e: PdfSecurity.WrongPassword) {
+            objects.clear(); objStreams.clear()
+            Unlock.NEEDS_PASSWORD
+        } catch (e: PdfSecurity.Unsupported) {
+            throw Unsupported(e.message ?: "This PDF's protection isn't supported.")
+        }
+    }
+
+    /** Whether [unlock] succeeded with the owner password rather than the user password (for messages only). */
+    internal val openedWithOwnerPassword: Boolean get() = security?.openedAs == PdfSecurity.Opened.OWNER
+
+    // ---- for rewriting a file without its protection (see PdfDecryptor) -----------------------------------------
+
+    internal fun trailerDict(): Map<String, Any?> = trailer ?: emptyMap()
+    internal fun encryptObjectNumber(): Int = encryptObject
+    internal fun objectNumbers(): List<Int> = xref.entries.filter { it.value.type != 0 }.map { it.key }.sorted()
+    internal fun isCompressed(number: Int): Boolean = xref[number]?.type == 2
+
+    /** The stream's bytes as stored in the file but decrypted, with its other filters (Flate, ...) still applied. */
+    internal fun decryptedRawBytes(stream: PStream): ByteArray? = rawBytes(stream)
 
     internal fun catalog(): Map<String, Any?> = catalogCache ?: throw Unsupported("not opened")
 
@@ -423,7 +475,7 @@ internal class PdfReaderImpl(private val src: PdfByteSource) {
         return try {
             withWindow(offset, 8 * 1024) { lex ->
                 val number = lex.readLong().toInt()
-                lex.readLong()
+                val generation = lex.readLong().toInt()
                 if (lex.readKeyword() != "obj") throw PdfSyntax("Expected obj")
                 val value = lex.parseValue()
                 if (value is Map<*, *>) {
@@ -437,7 +489,7 @@ internal class PdfReaderImpl(private val src: PdfByteSource) {
                             lex.pos++
                         }
                         @Suppress("UNCHECKED_CAST")
-                        return@withWindow number to PStream(value as Map<String, Any?>, offset + lex.pos)
+                        return@withWindow number to PStream(value as Map<String, Any?>, offset + lex.pos, number, generation)
                     }
                 }
                 number to value
@@ -451,8 +503,11 @@ internal class PdfReaderImpl(private val src: PdfByteSource) {
         if (objects.containsKey(number)) return objects[number]
         val entry = xref[number] ?: return null
         val value: Any? = when (entry.type) {
-            1 -> readIndirectAt(entry.a)?.takeIf { it.first == number }?.second
-            2 -> objectFromStream(entry.a.toInt(), number)
+            1 -> readIndirectAt(entry.a)?.takeIf { it.first == number }?.second?.let { v ->
+                val sec = security
+                if (sec == null || number == encryptObject) v else decryptValue(sec, v, number, entry.b)
+            }
+            2 -> objectFromStream(entry.a.toInt(), number) // what is inside an object stream is protected by the stream, not string by string
             else -> null
         }
         if (objects.size > 40_000) objects.clear()
@@ -507,6 +562,46 @@ internal class PdfReaderImpl(private val src: PdfByteSource) {
     // ---- streams ---------------------------------------------------------------------------------------
 
     private fun rawBytes(stream: PStream): ByteArray? {
+        val bytes = rawBytesStored(stream) ?: return null
+        return decryptStreamBytes(stream, bytes)
+    }
+
+    private fun decryptValue(sec: PdfSecurity, v: Any?, number: Int, generation: Int): Any? = when (v) {
+        is PString -> PString(sec.decryptString(v.bytes, number, generation))
+        is List<*> -> v.map { decryptValue(sec, it, number, generation) }
+        is Map<*, *> -> {
+            val out = LinkedHashMap<String, Any?>()
+            // A signature's /Contents is the signature itself; it is never encrypted.
+            val signature = v.containsKey("ByteRange") || (v["Type"] as? PName)?.value == "Sig"
+            for ((k, x) in v) out[k as String] = if (signature && k == "Contents") x else decryptValue(sec, x, number, generation)
+            out
+        }
+        is PStream -> {
+            @Suppress("UNCHECKED_CAST")
+            PStream(decryptValue(sec, v.dict, number, generation) as Map<String, Any?>, v.dataStart, v.objNum, v.objGen)
+        }
+        else -> v
+    }
+
+    /** Decrypts a stream's stored bytes unless it is one that is never encrypted (cross-reference streams, or one with an Identity crypt filter). */
+    private fun decryptStreamBytes(stream: PStream, bytes: ByteArray): ByteArray {
+        val sec = security ?: return bytes
+        if (stream.objNum < 0 || stream.objNum == encryptObject) return bytes
+        val type = (resolve(stream.dict["Type"]) as? PName)?.value
+        if (type == "XRef") return bytes
+        if (type == "Metadata" && !sec.encryptMetadata) return bytes
+        var method = sec.defaultStreamMethod
+        val filterValue = resolve(stream.dict["Filter"] ?: stream.dict["F"])
+        val first = when (filterValue) { is PName -> filterValue.value; is List<*> -> (resolve(filterValue.firstOrNull()) as? PName)?.value; else -> null }
+        if (first == "Crypt") {
+            val parmValue = resolve(stream.dict["DecodeParms"] ?: stream.dict["DP"])
+            val parms = asDict(if (parmValue is List<*>) resolve(parmValue.firstOrNull()) else parmValue)
+            method = sec.methodNamed((resolve(parms?.get("Name")) as? PName)?.value) ?: PdfSecurity.Method.NONE
+        }
+        return sec.decryptStream(bytes, stream.objNum, stream.objGen, method)
+    }
+
+    private fun rawBytesStored(stream: PStream): ByteArray? {
         val declared = (resolve(stream.dict["Length"]) as? Number)?.toLong()
         if (declared != null && declared in 0..MAX_STREAM_BYTES) {
             val bytes = src.read(stream.dataStart, declared.toInt())
@@ -553,6 +648,7 @@ internal class PdfReaderImpl(private val src: PdfByteSource) {
         }
         val parmValue = resolve(stream.dict["DecodeParms"] ?: stream.dict["DP"])
         for ((i, filter) in filters.withIndex()) {
+            if (filter == "Crypt") continue // handled when the bytes were read
             if (filter != "FlateDecode" && filter != "Fl") return null
             data = inflate(data) ?: return null
             val parms = when (parmValue) {

@@ -18,6 +18,7 @@ import com.filemanager.app.R
 import com.filemanager.app.hub.HostService
 import com.filemanager.app.UvPalette
 import com.filemanager.app.ViewerUi
+import com.filemanager.app.ViewerOpenCoordinator
 import com.filemanager.app.ViewerUtils
 import com.filemanager.app.storage.AccessMode
 import com.filemanager.app.storage.Category
@@ -180,6 +181,8 @@ class FileManagerActivity : AppCompatActivity() {
         })
 
         if (savedInstanceState != null) restore(savedInstanceState) else { selectTab(Tab.HOME) }
+        // Started from a home screen icon or the Quick access widget: go straight to that file, folder or storage.
+        if (savedInstanceState == null && PinActions.isPinIntent(intent)) root.post { openPinFrom(intent) }
 
         // Tidy up on a worker, never on the launch path: expired recycle-bin items and old temporary copies.
         if (savedInstanceState == null) Executors.newSingleThreadExecutor(SafeThreads.factory("uv-fm-cleanup")).execute {
@@ -190,6 +193,52 @@ class FileManagerActivity : AppCompatActivity() {
         if (savedInstanceState == null && !services.settings.accessExplained && AccessProbe.mode(this) != AccessMode.FULL) {
             services.settings.accessExplained = true
             root.post { requestAccess() }
+        }
+    }
+
+    // ---- Pins: home screen icons and the Quick access widget ---------------------------------------------------
+
+    /** The activity is already open and an icon or the widget was tapped: show that place without starting a second copy. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (PinActions.isPinIntent(intent)) openPinFrom(intent)
+    }
+
+    private fun openPinFrom(intent: Intent) {
+        val pin = PinActions.verified(this, intent)
+        // Handled once: turning the screen or coming back from the recent apps must not jump there again.
+        intent.action = Intent.ACTION_MAIN
+        if (pin == null) {
+            Toast.makeText(this, "This shortcut is out of date. Remove it and add it again.", Toast.LENGTH_LONG).show()
+            return
+        }
+        // After a cold start the list of storages (and of paired devices) may not be read yet, so look on a worker first.
+        services.inBackground {
+            services.refreshLocations()
+            if (!pin.storageId.startsWith("vol:") && pin.storageId != VolumeCatalog.PHONE_ID) runCatching { services.ensureHub() }
+            val provider = services.registry.get(pin.storageId)
+            val local = provider?.localFile(pin.itemId)
+            val gone = when {
+                provider == null -> true
+                pin.kind == PinKind.FILE -> local == null || !local.isFile
+                pin.kind == PinKind.FOLDER && provider.kind.let { it == com.filemanager.app.storage.LocationKind.PHONE || it == com.filemanager.app.storage.LocationKind.REMOVABLE } ->
+                    !java.io.File(pin.itemId).isDirectory
+                else -> false
+            }
+            services.main.post {
+                if (isFinishing || isDestroyed) return@post
+                when {
+                    gone && provider == null -> Toast.makeText(this, "${pin.name.ifBlank { "That storage" }} isn't available right now", Toast.LENGTH_LONG).show()
+                    gone -> Toast.makeText(this, "\"${pin.name}\" isn't there any more", Toast.LENGTH_LONG).show()
+                    pin.kind == PinKind.STORAGE -> extraActions.openLocation(pin.storageId)
+                    pin.kind == PinKind.FOLDER -> {
+                        val open = { showBrowse(); browse.openFolder(pin.storageId, pin.itemId); Unit }
+                        if (pin.storageId.startsWith("dev:")) withNetwork(open) else open()
+                    }
+                    else -> ViewerOpenCoordinator.openLocal(this, listOf(local!!), 0, { Toast.makeText(this, it, Toast.LENGTH_SHORT).show() }, services.settings.openWithSystemChoice)
+                }
+            }
         }
     }
 
@@ -299,8 +348,9 @@ class FileManagerActivity : AppCompatActivity() {
 
     private var shareHub: com.filemanager.app.hub.DeviceHub? = null
     private var shareDialog: android.app.AlertDialog? = null
+    private var changeDialog: android.app.AlertDialog? = null
     private var shareWatching = false
-    private val shareListener: () -> Unit = { showShareRequest() }
+    private val shareListener: () -> Unit = { showShareRequest(); showChangeRequest() }
 
     private fun watchShareRequests() {
         shareWatching = true
@@ -309,7 +359,7 @@ class FileManagerActivity : AppCompatActivity() {
             services.main.post {
                 if (!shareWatching || isFinishing || isDestroyed) return@post
                 if (shareHub == null) { hub.addListener(shareListener); shareHub = hub }
-                showShareRequest()
+                showShareRequest(); showChangeRequest()
             }
         }
     }
@@ -318,12 +368,20 @@ class FileManagerActivity : AppCompatActivity() {
         shareWatching = false
         shareHub?.removeListener(shareListener); shareHub = null
         shareDialog?.dismiss(); shareDialog = null
+        changeDialog?.dismiss(); changeDialog = null
     }
 
     private fun showShareRequest() {
         if (!shareWatching || isFinishing || isDestroyed || shareDialog?.isShowing == true) return
         val device = shareHub?.pendingShareRequest ?: return
         shareDialog = SharingSetup.askToBrowse(this, services, device) { shareDialog = null }
+    }
+
+    /** A paired device tried to change a file here without being allowed: ask the owner, once. */
+    private fun showChangeRequest() {
+        if (!shareWatching || isFinishing || isDestroyed || changeDialog?.isShowing == true || shareDialog?.isShowing == true) return
+        val device = shareHub?.pendingChangeRequest ?: return
+        changeDialog = SharingSetup.askToChange(this, services, device) { changeDialog = null }
     }
 
     /** An SD card or USB drive was inserted or removed: Home and the storage list show the change at once. */

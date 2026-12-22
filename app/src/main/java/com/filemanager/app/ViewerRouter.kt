@@ -40,6 +40,7 @@ object ViewerRouter {
             val extension = officeExtension ?: fileName?.let { FileTypeDetector.extensionOf(it) }.orEmpty()
             if (OfficeEngine.supports(extension)) OfficeViewerActivity::class.java else DocumentViewerActivity::class.java
         }
+        FileType.MODEL_3D -> ModelViewerActivity::class.java
         FileType.PACKAGE, FileType.ARCHIVE_OTHER -> DocumentViewerActivity::class.java
         FileType.UNKNOWN -> HexViewerActivity::class.java
     }

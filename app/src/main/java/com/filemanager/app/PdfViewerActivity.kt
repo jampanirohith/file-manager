@@ -30,10 +30,12 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import java.io.File
 import com.filemanager.app.pdf.PdfDocView
 import com.filemanager.app.pdf.PdfLink
 import com.filemanager.app.pdf.PdfRect
 import com.filemanager.app.pdf.PdfSession
+import com.filemanager.app.pdf.PdfUnlock
 import com.filemanager.app.pdf.PdfViewState
 
 /**
@@ -68,6 +70,9 @@ class PdfViewerActivity : AppCompatActivity() {
 
     private var docView: PdfDocView? = null
     private var session: PdfSession? = null
+    /** For a password-protected file: the unprotected copy that is shown (the original is never changed). Deleted when the viewer closes. */
+    @Volatile private var unlockedCopy: File? = null
+    private var passwordDialog: androidx.appcompat.app.AlertDialog? = null
     @Volatile private var destroyed = false
     private var details: PdfOutlineResult? = null
     private var detailsLoading = false
@@ -148,14 +153,66 @@ class PdfViewerActivity : AppCompatActivity() {
         stage.removeAllViews()
         docView = null
         stage.addView(ViewerUi.loadingScreen(this, "Opening PDF…"), stateParams())
+        val copy = unlockedCopy
         Thread({
-            val (opened, failure) = PdfSession.open(applicationContext, fileUri, fileName) { destroyed }
+            val (opened, failure) = PdfSession.open(applicationContext, fileUri, fileName, { destroyed }, copy)
             val size = FileTypeDetector.getSize(this, fileUri)
             mainHandler.post {
                 if (destroyed || isFinishing) { opened?.close(); return@post }
-                if (opened != null) showDocument(opened, size) else showFailure(failure)
+                if (opened != null) showDocument(opened, size)
+                else if (failure?.kind == PdfSession.Kind.PASSWORD && copy == null) askForPassword(wrong = false)
+                else showFailure(failure)
             }
         }, "uv-pdf-open").start()
+    }
+
+    // ---- password-protected files -----------------------------------------------------------------------------------
+
+    /**
+     * The file asks for a password. The screen behind the prompt offers the same two ways forward as the prompt itself, so
+     * cancelling never leaves a dead end.
+     */
+    private fun askForPassword(wrong: Boolean) {
+        stage.removeAllViews()
+        val actions = listOf(
+            ViewerUi.ProblemAction("Enter password", primary = true) { askForPassword(wrong = false) },
+            ViewerUi.ProblemAction("Open with another app") { ViewerUtils.openWithAnotherApp(this, fileUri, "application/pdf") }
+        )
+        stage.addView(
+            ViewerUi.problemScreen(this, "Password-protected", "This PDF needs a password. It is only used to read the file on this device and is not kept.", actions),
+            stateParams()
+        )
+        setChromeVisible(true)
+        passwordDialog?.dismiss()
+        passwordDialog = PasswordPrompt.show(
+            activity = this,
+            title = "Password required",
+            explanation = fileName,
+            wrong = wrong,
+            wrongMessage = "That password didn't work. Try again.",
+            onSubmit = { typed -> unlockWith(typed) },
+            onCancel = { }
+        )
+    }
+
+    private fun unlockWith(password: String) {
+        stage.removeAllViews()
+        stage.addView(ViewerUi.loadingScreen(this, "Unlocking…"), stateParams())
+        Thread({
+            val result = PdfUnlock.unlock(applicationContext, fileUri, fileName, password) { destroyed }
+            mainHandler.post {
+                if (destroyed || isFinishing) {
+                    (result as? PdfUnlock.Result.Unlocked)?.file?.delete()
+                    return@post
+                }
+                when (result) {
+                    is PdfUnlock.Result.Unlocked -> { unlockedCopy = result.file; startOpening() }
+                    PdfUnlock.Result.WrongPassword -> askForPassword(wrong = true)
+                    PdfUnlock.Result.NotProtected -> startOpening()
+                    is PdfUnlock.Result.Failed -> showFailure(PdfSession.Failure(PdfSession.Kind.CORRUPT, null), result.reason)
+                }
+            }
+        }, "uv-pdf-unlock").start()
     }
 
     /** Loading and failure screens sit below the top bar; the document itself runs underneath it. */
@@ -250,10 +307,10 @@ class PdfViewerActivity : AppCompatActivity() {
         PdfSession.TextLayer.UNAVAILABLE -> "Text can't be selected in this PDF"
     }
 
-    private fun showFailure(failure: PdfSession.Failure?) {
-        val (title, message) = when (failure?.kind) {
+    private fun showFailure(failure: PdfSession.Failure?, explanation: String? = null) {
+        val (title, message) = if (explanation != null) "Can't unlock this PDF" to explanation else when (failure?.kind) {
             PdfSession.Kind.REVOKED -> "Can't access this file" to "File Manager no longer has access to it. Open it again from your file manager or the app that shared it."
-            PdfSession.Kind.PASSWORD -> "Password-protected" to "The built-in renderer can't open protected PDFs. Open it with an app that supports passwords."
+            PdfSession.Kind.PASSWORD -> "Password-protected" to "This PDF needs a password. Open it again to enter one, or open it with another app."
             PdfSession.Kind.EMPTY -> "Nothing to show" to "This PDF contains no pages."
             PdfSession.Kind.TOO_LARGE -> "Too large to open" to (failure.detail ?: "This PDF is too large to open from this source.")
             PdfSession.Kind.UNREADABLE -> "Couldn't read the file" to "The file couldn't be read. This can happen with cloud files or an unstable connection."
@@ -275,7 +332,10 @@ class PdfViewerActivity : AppCompatActivity() {
     /** Print is the only PDF-specific action; everything else (share, open with, save, information) is common to every viewer. */
     private fun viewMenu(): List<MenuAction> {
         if (session == null) return emptyList()
-        return listOf(MenuAction("print", "Print", R.drawable.ic_print) { PdfContents.print(this, fileUri, fileName) })
+        return listOf(MenuAction("print", "Print", R.drawable.ic_print) {
+            // A protected file is printed from its unlocked copy: the print framework can't ask for the password.
+            PdfContents.print(this, unlockedCopy?.let { Uri.fromFile(it) } ?: fileUri, fileName)
+        })
     }
 
     // ---- chrome -----------------------------------------------------------------------------------------------------
@@ -583,9 +643,13 @@ class PdfViewerActivity : AppCompatActivity() {
         selectionMode?.finish()
         selectionMode = null
         docView?.release()
+        passwordDialog?.dismiss()
+        passwordDialog = null
         val s = session
         session = null
-        if (s != null) Thread({ s.close() }, "uv-pdf-close").start()
+        val copy = unlockedCopy
+        unlockedCopy = null
+        if (s != null || copy != null) Thread({ s?.close(); runCatching { copy?.delete() } }, "uv-pdf-close").start()
         super.onDestroy()
     }
 
@@ -610,7 +674,7 @@ class PdfViewerActivity : AppCompatActivity() {
         }
         detailsLoading = true
         Thread({
-            val result = try { PdfContents.load(applicationContext, fileUri, null) } catch (_: Throwable) { null }
+            val result = try { PdfContents.load(applicationContext, fileUri, unlockedCopy) } catch (_: Throwable) { null }
             mainHandler.post {
                 detailsLoading = false
                 if (destroyed || isFinishing) return@post

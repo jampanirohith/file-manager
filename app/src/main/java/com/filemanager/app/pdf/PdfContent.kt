@@ -385,12 +385,12 @@ class PdfContent private constructor(private val reader: PdfReaderImpl) {
 
     companion object {
         /** Opens [source] for content access. Returns null for files this reader can't use (encrypted, damaged, not a PDF). */
-        fun open(source: PdfByteSource): PdfContent? = try {
+        fun open(source: PdfByteSource, password: String? = null): PdfContent? = try {
             val reader = PdfReaderImpl(source)
-            reader.openForContent()
+            reader.openForContent(password)
             PdfContent(reader).takeIf { it.pageCount > 0 }
         } catch (_: Exception) { null }
 
-        fun open(bytes: ByteArray): PdfContent? = open(ByteArrayPdfSource(bytes))
+        fun open(bytes: ByteArray, password: String? = null): PdfContent? = open(ByteArrayPdfSource(bytes), password)
     }
 }

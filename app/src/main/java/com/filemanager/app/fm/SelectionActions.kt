@@ -17,6 +17,7 @@ object SelectionActions {
         if (items.isEmpty()) return emptyList()
         val provider = services.registry.get(items.first().storageId) ?: return emptyList()
         val rows = ArrayList<MenuAction>()
+        rows += PinActions.menuRows(activity, services, items, done)
 
         // Add to Common Storage: a copy goes into the shared folder; the original stays where it is.
         if (provider.kind != LocationKind.COMMON && items.none { it.isHidden && it.isDirectory && it.name == ".UniversalFiles" }) {

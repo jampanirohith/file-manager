@@ -52,6 +52,7 @@ object FileIcons {
             FileType.IMAGE -> IconSpec(0xFF307FF5.toInt(), null, R.drawable.ic_cat_image)
             FileType.VIDEO -> IconSpec(PURPLE, null, R.drawable.ic_cat_video)
             FileType.AUDIO -> IconSpec(0xFFEB8226.toInt(), null, R.drawable.ic_cat_audio)
+            FileType.MODEL_3D -> IconSpec(TEAL, "3D")
             FileType.ZIP, FileType.SEVEN_Z, FileType.ARCHIVE_OTHER, FileType.COMIC -> IconSpec(0xFF9B7A5B.toInt(), null, R.drawable.ic_cat_archive)
             FileType.PACKAGE -> if (ext in Categories.APK_EXTENSIONS) IconSpec(0xFF49BC55.toInt(), null, R.drawable.ic_cat_apk) else IconSpec(TEAL, ext.take(4).uppercase())
             FileType.UNKNOWN, null -> if (Categories.of(name) == Category.APK) IconSpec(0xFF49BC55.toInt(), null, R.drawable.ic_cat_apk) else IconSpec(GREY, "?")

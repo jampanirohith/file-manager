@@ -15,7 +15,8 @@ import androidx.annotation.DrawableRes
 import kotlin.math.min
 
 /**
- * A themed settings sheet drawn inside a screen (not a dialog), shared by the media viewers. On a compact window it
+ * A themed settings sheet drawn inside a screen (not a dialog), shared by the media viewers, built like the Settings screen of the
+ * file manager: a black sheet, green section headings, and rows in raised cards with hairlines between them. On a compact window it
  * rises from the bottom; on a wide window (tablet, unfolded, desktop window) it is a side panel with a sensible maximum
  * width. It scrolls when the window is short, never covers the whole video, closes with Back, a tap outside, or Escape,
  * and re-reads its rows after every action so values stay truthful.
@@ -28,6 +29,8 @@ class SheetPanel(private val activity: Activity, private val host: FrameLayout) 
         class Stepper(val label: String, val value: () -> String, val onMinus: () -> Unit, val onPlus: () -> Unit, val onReset: (() -> Unit)? = null) : Item()
         class Note(val text: String) : Item()
         class Heading(val text: String) : Item()
+        /** A row with a switch, styled like the file manager's Settings. */
+        class Toggle(val label: String, val detail: String?, val checked: () -> Boolean, val onChange: (Boolean) -> Unit) : Item()
     }
 
     class Page(val title: String, val items: () -> List<Item>)
@@ -88,7 +91,7 @@ class SheetPanel(private val activity: Activity, private val host: FrameLayout) 
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true // swallow taps so they don't dismiss
-            background = ViewerUi.glass(activity, 28, ViewerUi.Glass.PANEL, topOnly = !wide)
+            background = sheetBackground(wide)
             elevation = dp(16).toFloat()
         }
         if (!wide) {
@@ -144,6 +147,18 @@ class SheetPanel(private val activity: Activity, private val host: FrameLayout) 
         root.requestFocus()
     }
 
+    /** The sheet itself: black like the file manager's screens (almost opaque so the picture behind stays a quiet shape), with the hairline edge. */
+    private fun sheetBackground(wide: Boolean): android.graphics.drawable.Drawable {
+        val p = UvPalette.from(activity)
+        val r = dp(28).toFloat()
+        val radii = if (wide) floatArrayOf(r, r, r, r, r, r, r, r) else floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        return GradientDrawable().apply {
+            cornerRadii = radii
+            setColor((p.background and 0x00FFFFFF) or 0xF5000000.toInt())
+            setStroke(dp(1).coerceAtLeast(1), p.glassStrokeRaised)
+        }
+    }
+
     private fun capHeight(scroll: ScrollView, maxPx: Int) {
         scroll.post {
             val child = scroll.getChildAt(0) ?: return@post
@@ -167,7 +182,7 @@ class SheetPanel(private val activity: Activity, private val host: FrameLayout) 
             if (g == null) {
                 g = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
-                    background = ViewerUi.glass(activity, 20, ViewerUi.Glass.FIELD)
+                    background = ViewerUi.glass(activity, 16, ViewerUi.Glass.PANEL)
                     clipToOutline = true
                     outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
                 }
@@ -184,8 +199,8 @@ class SheetPanel(private val activity: Activity, private val host: FrameLayout) 
                     text = item.text
                     textSize = 13f
                     typeface = com.filemanager.app.UvFont.medium
-                    setTextColor(p.secondary)
-                    setPadding(dp(8), dp(16), dp(8), dp(2))
+                    setTextColor(p.accent)
+                    setPadding(dp(8), dp(14), dp(8), dp(2))
                     androidx.core.view.ViewCompat.setAccessibilityHeading(this, true)
                 }) }
                 is Item.Note -> { group = null; items.addView(TextView(activity).apply {
@@ -198,6 +213,7 @@ class SheetPanel(private val activity: Activity, private val host: FrameLayout) 
                 is Item.Action -> addToGroup(row(item.label, item.value, item.icon, item.enabled, null, chevron = item.chevron, detail = item.detail) { if (item.enabled) item.onClick() })
                 is Item.Choice -> addToGroup(row(item.label, null, 0, true, item.selected) { item.onClick() })
                 is Item.Stepper -> addToGroup(stepper(item))
+                is Item.Toggle -> addToGroup(toggle(item))
             }
         }
     }
@@ -255,6 +271,30 @@ class SheetPanel(private val activity: Activity, private val host: FrameLayout) 
                 }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(12) })
                 contentDescription = label + if (selected) ", selected" else ""
             }
+        }
+    }
+
+    private fun toggle(item: Item.Toggle): View {
+        val p = UvPalette.from(activity)
+        val sw = androidx.appcompat.widget.SwitchCompat(activity).apply {
+            isChecked = item.checked()
+            thumbTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(p.accent, p.secondary))
+            trackTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf((p.accent and 0x00FFFFFF) or 0x66000000, activity.getColor(R.color.uv_progress_track)))
+            setOnCheckedChangeListener { _, on -> item.onChange(on) }
+        }
+        return LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(4), dp(14), dp(4))
+            background = ViewerUi.ripple(activity, null, 0, p.ripple)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { sw.toggle() }
+            val texts = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            texts.addView(TextView(activity).apply { text = item.label; textSize = 16f; setTextColor(p.foreground) })
+            if (item.detail != null) texts.addView(TextView(activity).apply { text = item.detail; textSize = 12.5f; setTextColor(p.secondary) })
+            addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(sw)
         }
     }
 

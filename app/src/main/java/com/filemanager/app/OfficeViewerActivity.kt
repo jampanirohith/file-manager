@@ -42,6 +42,7 @@ import com.filemanager.app.office.OfficeFailure
 import com.filemanager.app.office.OfficeFormats
 import com.filemanager.app.office.OfficeKind
 import com.filemanager.app.office.OfficeLayout
+import com.filemanager.app.office.Pager
 import com.filemanager.app.office.OfficeTheme
 import com.filemanager.app.office.ZipOfficePackage
 import com.filemanager.app.zip.ZipArchive
@@ -54,13 +55,15 @@ import kotlin.math.roundToInt
 /**
  * Word, Excel and PowerPoint (and OpenDocument) files shown the way they look: pages with their fonts, tables, pictures and
  * charts; slides with their shapes; spreadsheets as real grids with number formats. Everything is rendered locally to HTML and
- * shown in a locked-down WebView (no scripts, no network, no file or content access); links ask before they open.
+ * shown in a locked-down WebView (no network, no file or content access, and no script except the app's own page script for
+ * documents, admitted by its hash); links ask before they open.
  *
  * The screen is the document and a plain top bar: Back, title, Search and More. There is no bottom dock and no permanent zoom
  * control. Every page is scaled to the screen's real width before the WebView sees it (see [Fit]), so the first frame is already
  * the right size on any device and pinch zoom starts from that fit.
- *  - Documents: on a phone the Reading layout (text reflowed to the screen, full-width page); on a tablet the Page layout (the
- *    pages as printed, scaled to fit). More has one row to switch; the choice is remembered. Continuous scroll, pinch, selection.
+ *  - Documents: real pages (Page view) on every screen: each page is scaled to the screen's width, headers, footers and page
+ *    numbers repeat, and pinch zoom reads the small print. More has one row for the Reading view (text reflowed to the screen,
+ *    easier on a phone); the choice is remembered. Continuous scroll, pinch, selection.
  *  - Slides: one slide fills the canvas; swipe or tap the left / right edge to change slide; a short "3 / 12" appears while
  *    navigating. A small Notes button appears only on a slide that has speaker notes.
  *  - Workbooks: the grid at its real column widths, scrolled and pinched freely; sheet tabs along the bottom (only when there
@@ -289,8 +292,8 @@ class OfficeViewerActivity : AppCompatActivity() {
         OfficeKind.SHEETS -> false
     }
 
-    /** Automatic: a phone (narrower than 600 dp) reads reflowed text, a tablet shows the pages as printed. */
-    private fun desiredReflow(): Boolean = fit.widthPx < 600
+    /** Documents open as real pages on every screen (scaled to the width, pinch to read); the Reading view is the reader's own choice. */
+    private fun desiredReflow(): Boolean = ViewerStateStore.documentReading(this)
 
     private fun cacheKey(d: OfficeDocument, atUnit: Int, altLayout: Boolean): Int =
         if (d.kind == OfficeKind.SLIDES && !altLayout) -1 else atUnit
@@ -450,8 +453,24 @@ class OfficeViewerActivity : AppCompatActivity() {
 
     // ---- menu ---------------------------------------------------------------------------------------------
 
-    /** No viewer rows: the layout follows the screen width by itself (see [desiredReflow]), so there is no switch to hunt for. */
-    private fun viewerMenu(): List<MenuAction> = emptyList()
+    /** Documents: one row that switches between the pages as printed and text reflowed to the screen. Slides and sheets have none. */
+    private fun viewerMenu(): List<MenuAction> {
+        val d = doc ?: return emptyList()
+        if (d.kind != OfficeKind.DOCUMENT) return emptyList()
+        return listOf(
+            if (reflow) MenuAction("layout", "Page view", R.drawable.ic_doc, MenuGroup.VIEWER) { setReading(false) }
+            else MenuAction("layout", "Reading view", R.drawable.ic_continuous, MenuGroup.VIEWER) { setReading(true) },
+        )
+    }
+
+    private fun setReading(reading: Boolean) {
+        if (reflow == reading || doc?.kind != OfficeKind.DOCUMENT) return
+        reflow = reading
+        ViewerStateStore.saveDocumentReading(this, reading)
+        synchronized(htmlCache) { htmlCache.clear() }
+        cacheEpoch++
+        showUnit(keepPosition = true)
+    }
 
     /** Pages are fitted to the screen in CSS, so neither the wide viewport nor the overview mode is asked to do it (no double fitting). */
     @SuppressLint("ClickableViewAccessibility")
@@ -546,6 +565,9 @@ class OfficeViewerActivity : AppCompatActivity() {
         fitScale = 0f
         layoutSettled = false
         webLoadStartedAt = android.os.SystemClock.elapsedRealtime()
+        // Script is off for every page except a document laid out as pages, whose page script is the app's own and the only one the page's
+        // Content-Security-Policy admits (see Pager).
+        web?.settings?.javaScriptEnabled = Pager.wantsScript(html)
         web?.loadDataWithBaseURL(BASE_URL, html, "text/html", "utf-8", null)
     }
 

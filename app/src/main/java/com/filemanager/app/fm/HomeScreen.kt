@@ -326,13 +326,13 @@ class HomeScreen(
             return if (info != null && info.total > 0) HomeCardModel(
                 id = v.id, label = label, iconRes = icon,
                 primary = PathUtil.formatCapacity(info.used), secondary = "| " + PathUtil.formatCapacity(info.total), fraction = info.usedFraction,
-                onClick = { host.openLocation(v.id) }
+                onClick = { host.openLocation(v.id) }, onLongClick = { PinActions.storageOptions(activity, v.id, label, { host.openLocation(v.id) }) }
             ) else {
                 val asked = v.id in sizeAsked
                 HomeCardModel(
                     id = v.id, label = label, iconRes = icon,
                     primary = if (asked) "—" else "…", status = if (asked) "Size unavailable" else null,
-                    onClick = { host.openLocation(v.id) }
+                    onClick = { host.openLocation(v.id) }, onLongClick = { PinActions.storageOptions(activity, v.id, label, { host.openLocation(v.id) }) }
                 )
             }
         }

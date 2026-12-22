@@ -275,8 +275,49 @@ class ImageViewerActivity : AppCompatActivity() {
     private fun viewerMenu(): List<MenuAction> {
         val out = ArrayList<MenuAction>()
         if (zoomView != null) out += MenuAction("rotate", "Rotate", R.drawable.ic_rotate) { rotate() }
+        // Not for a vector picture (SVG): it has no pixels to set, only a web view.
+        if (zoomView != null) out += MenuAction("wallpaper", "Set as wallpaper", R.drawable.ic_wallpaper) { chooseWallpaper() }
         if (items.size < 2) out += MenuAction("browse_folder", "Browse folder", R.drawable.ic_folder_open) { browseFolder() }
         return out
+    }
+
+    /** Asks where the picture goes, then sets it (or opens the phone's own wallpaper screen to crop it first). */
+    private fun chooseWallpaper() {
+        val picture = current
+        val name = currentName
+        ViewerUi.showChoiceDialog(
+            this, "Set as wallpaper",
+            listOf(
+                ViewerUi.ChoiceOption(WallpaperSetter.Where.HOME.label, R.drawable.ic_wallpaper),
+                ViewerUi.ChoiceOption(WallpaperSetter.Where.LOCK.label, R.drawable.ic_lock),
+                ViewerUi.ChoiceOption(WallpaperSetter.Where.BOTH.label, R.drawable.ic_wallpaper),
+                ViewerUi.ChoiceOption("Crop and preview…", R.drawable.ic_aspect, "Opens your phone's wallpaper screen")
+            ),
+            -1
+        ) { i ->
+            if (i == 3) {
+                val mime = FileTypeDetector.mimeForName(name).takeIf { it.startsWith("image/") } ?: "image/jpeg"
+                try {
+                    startActivity(Intent.createChooser(WallpaperSetter.attachIntent(picture, mime), "Set picture as").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                } catch (_: Exception) {
+                    Toast.makeText(this, "No app on this phone can set a wallpaper from here", Toast.LENGTH_LONG).show()
+                }
+            } else {
+                val where = WallpaperSetter.Where.values()[i]
+                Toast.makeText(this, "Setting wallpaper…", Toast.LENGTH_SHORT).show()
+                Thread({
+                    val result = WallpaperSetter.apply(applicationContext, picture, where)
+                    runOnUiThread {
+                        if (isFinishing) return@runOnUiThread
+                        Toast.makeText(this, when (result) {
+                            WallpaperSetter.Result.Done -> "Wallpaper set: ${where.label.lowercase()}"
+                            WallpaperSetter.Result.NotAllowed -> "This phone doesn't allow the wallpaper to be changed from here"
+                            is WallpaperSetter.Result.Failed -> "Couldn't set the wallpaper: ${result.reason}"
+                        }, Toast.LENGTH_LONG).show()
+                    }
+                }, "uv-wallpaper").start()
+            }
+        }
     }
 
     private fun browseFolder() {

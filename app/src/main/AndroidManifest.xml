@@ -21,6 +21,10 @@
          should drop it and keep the limited mode (media only) that already works. See README, "Permissions". -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
 
+    <!-- "Set as wallpaper" in the picture viewer sets the home or lock screen directly. A normal permission: Android grants it at install,
+         nothing is asked. (The viewer can also hand the picture to the phone's own wallpaper screen, which needs no permission.) -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- A copy, move or delete keeps running in the background while the app is not on screen (one notification, with Cancel). -->
@@ -69,6 +73,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The Quick access home-screen widget and the service that supplies its rows. Neither is exported: the system binds them for the launcher. -->
+        <receiver android:name=".fm.QuickAccessWidget" android:exported="false" android:label="@string/widget_quick_access_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/quick_access_widget_info" />
+        </receiver>
+        <service android:name=".fm.QuickAccessService" android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS" />
         <activity android:name=".fm.SettingsActivity" android:exported="false" />
         <activity android:name=".fm.TrashActivity" android:exported="false" />
         <!-- Add a device: show or scan a pairing code. -->
@@ -138,6 +150,14 @@
             android:exported="false"
             android:documentLaunchMode="intoExisting"
             android:autoRemoveFromRecents="true" />
+        <!-- 3D models. Orientation changes are handled in the activity so the 3D scene is not rebuilt (and the model not read again) on a turn. -->
+        <activity
+            android:name=".ModelViewerActivity"
+            android:exported="false"
+            android:documentLaunchMode="intoExisting"
+            android:autoRemoveFromRecents="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density" />
         <activity
             android:name=".HtmlViewerActivity"
             android:exported="false"

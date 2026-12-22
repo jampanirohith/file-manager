@@ -3,6 +3,7 @@ package com.filemanager.app.fm
 import android.app.Activity
 import android.text.format.DateUtils
 import com.filemanager.app.R
+import com.filemanager.app.ViewerUi
 import com.filemanager.app.device.LinkState
 import com.filemanager.app.hub.DeviceHub
 import com.filemanager.app.hub.Diag
@@ -115,7 +116,8 @@ class ExtraCards(
                 }
                 HomeCardModel(
                     "common", "Common Storage", R.drawable.ic_common, if (commonBytes >= 0) PathUtil.formatCapacity(commonBytes) else "…",
-                    status = status, onClick = { actions.openLocation("common") }, onLongClick = { actions.syncNow() }
+                    status = status, onClick = { actions.openLocation("common") },
+                    onLongClick = { PinActions.storageOptions(activity, "common", "Common Storage", { actions.openLocation("common") }, listOf(ViewerUi.OptionRow("Sync now", "Copy changes between your devices", R.drawable.ic_reload) { actions.syncNow() })) }
                 )
             }
         }
@@ -125,7 +127,10 @@ class ExtraCards(
             val id = com.filemanager.app.drive.DriveProvider.idFor(e)
             val info = synchronized(drive) { drive[e] }
             val known = synchronized(drive) { drive.containsKey(e) }
-            val manage = { DeviceDialogs.manageDrive(activity, services, e) { refresh(true) } }
+            val manage = {
+                PinActions.storageOptions(activity, id, e, { actions.openLocation(id) },
+                    listOf(ViewerUi.OptionRow("Manage account", "Offline copies, sign out", R.drawable.ic_settings) { DeviceDialogs.manageDrive(activity, services, e) { refresh(true) } }))
+            }
             out += if (info != null && info.total > 0) HomeCardModel(
                 id, e, R.drawable.ic_cloud, PathUtil.formatCapacity(info.used), "| " + PathUtil.formatCapacity(info.total), info.usedFraction,
                 status = "Google Drive", onClick = { actions.openLocation(id) }, onLongClick = manage
@@ -146,7 +151,11 @@ class ExtraCards(
             }
             out += HomeCardModel(
                 "dev:${d.deviceId}", d.name, R.drawable.ic_phone, primary, status = status,
-                onClick = { actions.openLocation("dev:${d.deviceId}") }, onLongClick = { DeviceDialogs.manage(activity, services, d) { refresh(true); onChange() } }
+                onClick = { actions.openLocation("dev:${d.deviceId}") },
+                onLongClick = {
+                    PinActions.storageOptions(activity, "dev:${d.deviceId}", d.name, { actions.openLocation("dev:${d.deviceId}") },
+                        listOf(ViewerUi.OptionRow("Manage device", "Rename, sharing, remove", R.drawable.ic_settings) { DeviceDialogs.manage(activity, services, d) { refresh(true); onChange() } }))
+                }
             )
         }
 

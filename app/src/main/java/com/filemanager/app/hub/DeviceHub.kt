@@ -8,7 +8,10 @@ import com.filemanager.app.commonstorage.SyncReport
 import com.filemanager.app.device.ChannelException
 import com.filemanager.app.device.Crypto
 import com.filemanager.app.device.Endpoint
+import com.filemanager.app.device.ChangeState
 import com.filemanager.app.device.FileRequestHandler
+import com.filemanager.app.device.HostTrash
+import com.filemanager.app.device.UploadBook
 import com.filemanager.app.device.SharingOffHandler
 import com.filemanager.app.device.LanClient
 import com.filemanager.app.device.LanHost
@@ -89,7 +92,9 @@ class DeviceHub(
     /** Every storage of this phone that paired devices may browse (internal storage, SD card, USB). When empty, [sharedFiles] alone is shared. */
     private val sharedVolumes: () -> List<StorageProvider> = { emptyList() },
     /** Makes the small previews paired devices ask for. Null: this phone answers such a request with "no preview". */
-    private val thumbMaker: ThumbMaker? = null
+    private val thumbMaker: ThumbMaker? = null,
+    /** Where a file that a paired device removes goes on this phone (its Recently deleted). Null: it is removed for good. */
+    private val hostTrash: HostTrash? = null
 ) {
     val deviceId: String = Crypto.deviceId(signer.publicKey)
 
@@ -99,6 +104,8 @@ class DeviceHub(
     private val locks = ConcurrentHashMap<String, Any>()
     private val lastSync = ConcurrentHashMap<String, Long>()
     private val syncLock = ReentrantLock()
+    /** Files that paired devices are sending to this phone right now; they live here (not in a request handler) so one file's pieces meet. */
+    private val uploads = UploadBook()
     private val lifecycle = Any()
 
     @Volatile private var appVisible = false
@@ -161,7 +168,11 @@ class DeviceHub(
         registry.all().filter { it.id.startsWith(RemoteDeviceProvider.PREFIX) && it.id !in wanted }.forEach { registry.unregister(it.id) }
         for (d in devices) {
             val existing = registry.get(RemoteDeviceProvider.idFor(d.deviceId)) as? RemoteDeviceProvider
-            if (existing == null || existing.device.name != d.name) registry.register(RemoteDeviceProvider(d) { clientFor(d.deviceId) })
+            if (existing == null || existing.device.name != d.name) {
+                val key = K_WRITE + d.deviceId
+                // What that device said last about changes is remembered, so the right buttons show before its next listing.
+                registry.register(RemoteDeviceProvider(d, ChangeState.of(prefs.getString(key, null)), { prefs.putString(key, it.code); changed() }) { clientFor(d.deviceId) })
+            }
         }
     }
 
@@ -213,6 +224,7 @@ class DeviceHub(
 
     private fun stopHost() {
         host?.stop(); host = null
+        uploads.abortAll()
         directory.stopAdvertising()
     }
 
@@ -221,7 +233,10 @@ class DeviceHub(
 
     private fun currentHandlers(): List<RequestHandler> = buildList {
         val files = if (available) hostFiles() else null
-        add(if (files != null) FileRequestHandler(files) else SharingOffHandler { peer -> shareAsked(peer.deviceId) })
+        add(
+            if (files != null) FileRequestHandler(files, mayChange = { peer -> trust.get(peer.deviceId)?.mayChange == true }, onChangeAsked = { peer -> changeAsked(peer.deviceId) }, uploads = uploads)
+            else SharingOffHandler { peer -> shareAsked(peer.deviceId) }
+        )
         if (commonEnabled) common?.let { add(it.handler) }
     }
 
@@ -231,9 +246,9 @@ class DeviceHub(
      */
     private fun hostFiles(): HostFiles? {
         if (sharedVolumes().isNotEmpty()) return VolumesHostFiles {
-            sharedVolumes().map { v -> HostMount(HostMount.keyFor(v.id), mountLabel(v), ProviderHostFiles(v, thumbs = thumbMaker)) }
+            sharedVolumes().map { v -> HostMount(HostMount.keyFor(v.id), mountLabel(v), ProviderHostFiles(v, thumbs = thumbMaker, trash = hostTrash)) }
         }
-        return sharedFiles()?.let { ProviderHostFiles(it, thumbs = thumbMaker) }
+        return sharedFiles()?.let { ProviderHostFiles(it, thumbs = thumbMaker, trash = hostTrash) }
     }
 
     private fun mountLabel(v: StorageProvider): String = if (v.kind == com.filemanager.app.storage.LocationKind.PHONE) "Internal storage" else v.label
@@ -262,6 +277,39 @@ class DeviceHub(
 
     /** The owner said no (or closed the question): do not ask again for a while. Saying yes is [available] = true. */
     fun declineShareRequest() { pendingShare?.let { askedAt[it.deviceId] = clock() }; pendingShare = null; changed() }
+
+    // ---- Being asked to allow changes ---------------------------------------------------------------------------
+
+    private val changeAskedAt = ConcurrentHashMap<String, Long>()
+    @Volatile private var pendingChange: TrustedDevice? = null
+    @Volatile private var pendingChangeAt = 0L
+
+    /** The paired device that tried to change files here without being allowed, until the owner answers (or [ShareRequestTiming.EXPIRES_MS] passes). */
+    val pendingChangeRequest: TrustedDevice? get() = pendingChange?.takeIf { trust.get(it.deviceId)?.mayChange != true && clock() - pendingChangeAt < ShareRequestTiming.EXPIRES_MS }
+
+    /** A paired device tried to change a file here without being allowed: remember it so the screen can ask the owner. Asked at most once per [ShareRequestTiming.ASK_AGAIN_MS]. */
+    internal fun changeAsked(deviceId: String) {
+        val d = trust.get(deviceId) ?: return
+        if (d.mayChange) return
+        val now = clock()
+        val last = changeAskedAt[deviceId]
+        if (last != null && now - last < ShareRequestTiming.ASK_AGAIN_MS) return
+        changeAskedAt[deviceId] = now
+        pendingChange = d; pendingChangeAt = now
+        Diag.log("host", "${d.name} asked to change files on this device")
+        changed()
+    }
+
+    /** The owner said no (or closed the question): do not ask again for a while. Saying yes is [setMayChange]. */
+    fun declineChangeRequest() { pendingChange?.let { changeAskedAt[it.deviceId] = clock() }; pendingChange = null; changed() }
+
+    /** Allows or stops [deviceId] changing files on this phone. Stopping takes effect at once: files it is still sending are cancelled. */
+    fun setMayChange(deviceId: String, on: Boolean) {
+        val d = trust.get(deviceId) ?: return
+        trust.put(d.copy(mayChange = on))
+        if (on) { if (pendingChange?.deviceId == deviceId) pendingChange = null } else uploads.abortFor(deviceId)
+        changed()
+    }
 
     // ---- Pairing ------------------------------------------------------------------------------------------
 
@@ -316,9 +364,11 @@ class DeviceHub(
     /** Removes a device: it can no longer connect, its open sessions end, and it disappears from Home. Its files stay where they are. */
     fun remove(deviceId: String) {
         trust.remove(deviceId)
+        uploads.abortFor(deviceId)
         host?.disconnect(deviceId)
         clients.remove(deviceId)?.close()
-        states.remove(deviceId); lastSync.remove(deviceId); problems.remove(deviceId); askedAt.remove(deviceId)
+        states.remove(deviceId); lastSync.remove(deviceId); problems.remove(deviceId); askedAt.remove(deviceId); changeAskedAt.remove(deviceId)
+        prefs.putString(K_WRITE + deviceId, null)
         directory.forget(deviceId)
         syncProviders(); updateHosting(); changed()
     }
@@ -406,6 +456,8 @@ class DeviceHub(
         const val K_COMMON = "hub.common"
         const val K_PORT = "hub.port"
         const val K_LAST_SYNC = "hub.last_sync"
+        /** What each other device last said about being changed from here ("hub.write.<deviceId>" = 1 / ask / no). */
+        const val K_WRITE = "hub.write."
     }
 }
 

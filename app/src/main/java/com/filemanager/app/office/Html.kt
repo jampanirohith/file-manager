@@ -84,14 +84,15 @@ internal object Html {
     }
 
     /**
-     * The one HTML shell every Office page uses: strict CSP, no script, theme-aware backdrop.
+     * The one HTML shell every Office page uses: strict CSP, theme-aware backdrop, and no script except, for a [paged] document, the
+     * page script of [Pager] (admitted by its hash).
      *
      * With [fit] a fixed-size layout ([viewportWidth] CSS px wide: a printed page, a slide) is scaled to the screen with CSS `zoom`,
      * computed here from the screen's real size. The WebView's own overview / wide-viewport fitting is not relied on, so the first
      * frame is already the right size on every device; pinch zoom then starts from that fit. [contentHeight] (a single slide)
      * additionally centres the content vertically in the screen's height.
      */
-    fun page(title: String, theme: OfficeTheme, viewportWidth: Int?, css: String, body: String, fit: Fit? = null, contentHeight: Double? = null): String {
+    fun page(title: String, theme: OfficeTheme, viewportWidth: Int?, css: String, body: String, fit: Fit? = null, contentHeight: Double? = null, paged: Boolean = false): String {
         val scaled = viewportWidth != null && fit != null
         // A single slide must fit the screen both ways (a phone on its side is wider than tall); a page or a column of slides only by width.
         val k = if (scaled) minOf(fit!!.zoomFor(viewportWidth!!.toDouble()), if (contentHeight != null) Math.max(0.05, fit.heightPx / contentHeight) else Double.MAX_VALUE) else 1.0
@@ -105,11 +106,11 @@ internal object Html {
         val fitCss = if (scaled) ".uvfit{zoom:${String.format(Locale.US, "%.5f", k)};width:${viewportWidth}px;margin:0 auto}body{padding-top:${num(top)}px}" else ""
         return "<!doctype html><html><head><meta charset=\"utf-8\"><title>${esc(title)}</title>" +
             "<meta name=\"viewport\" content=\"$vp\">" +
-            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">" +
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'${if (paged) "; script-src ${Pager.cspSource}" else ""}\">" +
             "<style>:root{color-scheme:${if (theme.dark) "dark" else "light"}}" +
             "*{box-sizing:border-box}html,body{margin:0;padding:0}" +
             "body{background:${theme.backdrop};color:${theme.text};-webkit-text-size-adjust:100%;font-family:sans-serif}" +
-            "a{color:inherit}" + css + fitCss + "</style></head><body>" + wrapped + "</body></html>"
+            "a{color:inherit}" + css + fitCss + "</style></head><body>" + wrapped + (if (paged) Pager.TAG else "") + "</body></html>"
     }
 }
 

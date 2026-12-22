@@ -96,13 +96,20 @@ class RemoteFilesTest {
         expect(StorageException.Kind.INVALID) { r.openRead("secret").readBytes() }
     }
 
-    @Test fun theRemotePhoneCannotBeChanged() {
+    @Test fun aDeviceIsReadOnlyUntilItsOwnerAllowsChanges() {
         val r = remote()
-        expect(StorageException.Kind.UNSUPPORTED) { r.createDirectory("", "x") }
-        expect(StorageException.Kind.UNSUPPORTED) { r.delete("a") }
-        expect(StorageException.Kind.UNSUPPORTED) { r.rename("a", "b") }
-        expect(StorageException.Kind.UNSUPPORTED) { r.openWrite("", "a") }
+        // Nothing is known before the first listing, so only reading is offered.
         assertFalse(r.getItem("")!!.capabilities.has(com.filemanager.app.storage.Capability.WRITE))
+        r.listChildren("")
+        // This host can be changed, but its owner has not allowed it for this device: changes are offered (they ask the owner) and refused.
+        assertEquals(ChangeState.ASK, r.changeState)
+        expect(StorageException.Kind.DENIED) { r.createDirectory("", "x") }
+        expect(StorageException.Kind.DENIED) { r.delete("a") }
+        expect(StorageException.Kind.DENIED) { r.rename("a", "b") }
+        val session = r.openWrite("", "a")
+        session.stream.write(1)
+        expect(StorageException.Kind.DENIED) { session.commit() }
+        assertFalse(File(root, "x").exists()); assertFalse(File(root, "a").exists())
     }
 
     @Test fun searchAndSpaceWork() {

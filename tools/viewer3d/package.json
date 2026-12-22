@@ -1,0 +1,9 @@
+{
+  "name": "file-manager-viewer3d",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Builds app/src/main/assets/viewer3d/viewer3d.js (the 3D model viewer page of File Manager).",
+  "scripts": { "build": "node build.mjs" },
+  "dependencies": { "three": "0.188.0" },
+  "devDependencies": { "esbuild": "^0.25.0" }
+}

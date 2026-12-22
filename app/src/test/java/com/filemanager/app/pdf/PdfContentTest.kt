@@ -113,8 +113,14 @@ class PdfContentTest {
         assertTrue(bad < sample.length / 20)
     }
 
-    @Test fun encryptedFileIsRefusedNotMisread() {
-        assertNull(PdfContent.open(javaClass.getResourceAsStream("/pdf/encrypted.pdf")!!.use { it.readBytes() }))
+    @Test fun aFileLockedOnlyAgainstCopyingOpens() {
+        // encrypted.pdf has no user password, so it opens without asking; files that do need one are covered by PdfDecryptTest
+        val c = PdfContent.open(javaClass.getResourceAsStream("/pdf/encrypted.pdf")!!.use { it.readBytes() })
+        assertNotNull(c)
+        assertEquals(6, c!!.pageCount)
+    }
+
+    @Test fun somethingThatIsNotAPdfIsRefused() {
         assertNull(PdfContent.open(ByteArray(100)))
     }
 

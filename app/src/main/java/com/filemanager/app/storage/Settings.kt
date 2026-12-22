@@ -43,6 +43,15 @@ class FmSettings(private val store: KeyValueStore) {
         get() = store.getBoolean(KEY_MOBILE, false)
         set(v) = store.putBoolean(KEY_MOBILE, v)
 
+    /**
+     * What happens when a file is tapped in the file manager. On (the default): Android's own "Open with" chooser decides, so the app
+     * the person already made the default for that kind of file opens it, and File Manager's viewers are one of the choices. Off: the
+     * file always opens in File Manager's own viewer.
+     */
+    var openWithSystemChoice: Boolean
+        get() = store.getBoolean(KEY_OPEN_SYSTEM, true)
+        set(v) = store.putBoolean(KEY_OPEN_SYSTEM, v)
+
     /** Set once the user has answered the all-files explanation, so it is not shown on every launch. */
     var accessExplained: Boolean
         get() = store.getBoolean(KEY_ACCESS_EXPLAINED, false)
@@ -55,5 +64,6 @@ class FmSettings(private val store: KeyValueStore) {
         const val KEY_SEARCH_ALL = "fm.search_all"
         const val KEY_MOBILE = "fm.sync_mobile"
         const val KEY_ACCESS_EXPLAINED = "fm.access_explained"
+        const val KEY_OPEN_SYSTEM = "fm.open_system_choice"
     }
 }

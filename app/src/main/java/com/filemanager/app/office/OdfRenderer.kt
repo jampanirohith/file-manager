@@ -146,8 +146,11 @@ internal class OdtRenderer(private val pkg: OfficePackage, private val encoder: 
         }
         if (budget.truncated) sb.append("<div class=\"cut\">This document is very large, so only the first part is shown.</div>")
         val style = if (alt) "padding:${Html.pt(24.0)} ${Html.pt(18.0)}" else "width:${Html.pt(w)};min-height:${Html.pt(h)};padding:${Html.pt(mt)} ${Html.pt(mr)} ${Html.pt(mb)} ${Html.pt(ml)}"
-        val page = "<div class=\"paper\" style=\"$style\">$sb</div>"
-        return Html.page(title, theme, if (alt) null else viewportWidth(), CSS, if (alt) "<div class=\"alt\">$page</div>" else "<div class=\"doc\">$page</div>", fit)
+        val page = if (alt) "<div class=\"paper\" style=\"$style\">$sb</div>" else {
+            val k = 4.0 / 3.0
+            Pager.section(Pager.Box(w * k, h * k, mt * k, mr * k, mb * k, ml * k, 48.0, 48.0), 1, null, style, false, null, null, null, null, false, sb.toString())
+        }
+        return Html.page(title, theme, if (alt) null else viewportWidth(), if (alt) CSS else CSS + Pager.CSS, if (alt) "<div class=\"alt\">$page</div>" else "<div class=\"doc\">$page</div>", fit, paged = !alt)
     }
 
     private fun blocks(parent: XNode, out: StringBuilder, depth: Int) {
@@ -392,15 +395,15 @@ internal class OdsReader(private val pkg: OfficePackage, private val encoder: Im
                                 Html.cssColor(st.prop(cc, "table-cell-properties", "background-color"))?.let { css.append("background:$it;") }
                                 val all = Odf.border(st.prop(cc, "table-cell-properties", "border"))
                                 for (side in listOf("top", "bottom", "left", "right")) (Odf.border(st.prop(cc, "table-cell-properties", "border-$side")) ?: all)?.let { css.append("border-$side:$it;") }
-                                when (st.prop(cc, "table-cell-properties", "vertical-align")) { "top" -> css.append("vertical-align:top;"); "middle" -> css.append("vertical-align:middle;") }
-                                if (st.prop(cc, "table-cell-properties", "wrap-option") == "wrap") css.append("white-space:pre-wrap;overflow-wrap:anywhere;")
+                                when (st.prop(cc, "table-cell-properties", "vertical-align")) { "top" -> css.append("vertical-align:top!important;"); "middle" -> css.append("vertical-align:middle!important;") }
+                                if (st.prop(cc, "table-cell-properties", "wrap-option") == "wrap") css.append("white-space:pre-wrap;overflow-wrap:break-word;text-overflow:clip;")
                                 css.append(Odf.textCss(st, cc))
                                 val vt = c.a("value-type")
                                 val align = when (st.prop(cc, "paragraph-properties", "text-align")) { "end", "right" -> 'r'; "center" -> 'c'; "start", "left" -> 'l'; else -> if (vt == "float" || vt == "percentage" || vt == "currency" || vt == "date" || vt == "time") 'r' else if (vt == "boolean") 'c' else 'l' }
                                 val link = c.find("a")?.a("href")?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
                                 for (d in 0 until crep.coerceAtMost(8)) {
                                     val col = cn + d + 1
-                                    if (col <= SheetHtml.MAX_COLS) { m.put(rowNo, col, SheetModel.Cell(text, align, m.css(css.toString()), link)); stored++ }
+                                    if (col <= SheetHtml.MAX_COLS) { m.put(rowNo, col, SheetModel.Cell(text, align, m.css(css.toString()), link, numeric = vt == "float" || vt == "percentage" || vt == "currency" || vt == "date" || vt == "time")); stored++ }
                                 }
                                 if (spanC > 1 || spanR > 1) m.merges.add(intArrayOf(rowNo, cn + 1, rowNo + spanR - 1, cn + spanC))
                             }

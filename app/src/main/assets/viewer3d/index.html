@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src 'self' blob: data:; img-src 'self' data: blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<title>3D model</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0b0b; touch-action: none; -webkit-user-select: none; user-select: none; }
+  canvas { display: block; outline: none; }
+  #status { position: fixed; left: 0; right: 0; top: 50%; transform: translateY(-50%); text-align: center; padding: 0 28px; font: 15px/1.45 sans-serif; color: #ddd; }
+  #status.error { color: #ff8a80; }
+  #status.hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="status" class="busy">Opening…</div>
+<script src="viewer3d.js"></script>
+</body>
+</html>

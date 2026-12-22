@@ -104,7 +104,12 @@ class MainActivity : AppCompatActivity() {
     /** Worker thread. Decides what to start; touches providers but never the UI. */
     private fun plan(incoming: Intent, uris: List<Uri>): Plan {
         // Several pictures (or several videos) shared together are one collection to step through, not a pile of windows.
-        if (uris.size > 1) collectionPlan(incoming, uris)?.let { return it }
+        // A VIEW that File Manager sent itself (through Android's "Open with") lists the folder's neighbours in ClipData in order:
+        // keep that order, whatever the other items are, so the viewer starts on the tapped file at the right place.
+        val ordered = if (incoming.action == Intent.ACTION_VIEW && (incoming.clipData?.itemCount ?: 0) > 1) {
+            ViewerRouter.collectionOf(incoming).first.ifEmpty { uris }
+        } else uris
+        if (ordered.size > 1) collectionPlan(incoming, ordered)?.let { return it }
 
         val handled = uris.take(MAX_FILES_PER_SHARE)
         val launches = ArrayList<Intent>()

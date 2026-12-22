@@ -238,15 +238,28 @@ class PdfSession private constructor(
     companion object {
         private const val MAX_CACHE_COPY = 1L * 1024 * 1024 * 1024
 
-        /** Blocking. Returns the session or a precise reason it could not be opened. */
-        fun open(context: Context, uri: Uri, displayName: String, cancelled: () -> Boolean = { false }): Pair<PdfSession?, Failure?> {
+        /**
+         * Blocking. Returns the session or a precise reason it could not be opened. [unlocked] is an unprotected copy of a
+         * password-protected file (see [PdfDecryptor]): when given it is read instead of [uri], and it stays the caller's to delete.
+         */
+        fun open(
+            context: Context,
+            uri: Uri,
+            displayName: String,
+            cancelled: () -> Boolean = { false },
+            unlocked: File? = null
+        ): Pair<PdfSession?, Failure?> {
             val resolver = context.contentResolver
             var cache: File? = null
             var pfd: ParcelFileDescriptor? = null
             var renderer: PdfRenderer? = null
             var ok = false
             try {
-                pfd = try {
+                pfd = if (unlocked != null) try {
+                    ParcelFileDescriptor.open(unlocked, ParcelFileDescriptor.MODE_READ_ONLY)
+                } catch (e: IOException) {
+                    return null to Failure(Kind.UNREADABLE, "The unlocked copy could not be read.")
+                } else try {
                     resolver.openFileDescriptor(uri, "r")
                 } catch (e: SecurityException) {
                     return null to Failure(Kind.REVOKED, "Access to this file was not granted or has been withdrawn.")
@@ -302,7 +315,7 @@ class PdfSession private constructor(
                 if (cancelled()) return null to Failure(Kind.UNREADABLE, "Cancelled")
 
                 val cacheCopy = cache
-                val structure = { openStructure(resolver, uri, cacheCopy) }
+                val structure = { openStructure(resolver, uri, unlocked ?: cacheCopy) }
                 val session = PdfSession(renderer, pfd, cache, n, first.first, first.second, structure)
                 ok = true
                 session.startStructure()

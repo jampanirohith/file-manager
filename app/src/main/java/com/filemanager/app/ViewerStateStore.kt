@@ -234,6 +234,16 @@ object ViewerStateStore {
     fun videoOrientation(context: Context): Int = prefs(context).getInt("video_orientation", 0).coerceIn(0, 2)
     fun saveVideoOrientation(context: Context, mode: Int) { prefs(context).edit().putInt("video_orientation", mode.coerceIn(0, 2)).apply() }
 
+    /** 0 off, 1 all videos, 2 this video (see VideoLogic.LoopMode); remembered for videos in general. */
+    fun videoLoop(context: Context): Int = prefs(context).getInt("video_loop", 0).coerceIn(0, 2)
+    fun saveVideoLoop(context: Context, mode: Int) { prefs(context).edit().putInt("video_loop", mode.coerceIn(0, 2)).apply() }
+
+    /** The 3D viewer's backdrop ("dark", "grey" or "light") and whether its floor grid shows; remembered for 3D models in general. */
+    fun model3dBackground(context: Context): String = prefs(context).getString("model3d_background", "dark")?.takeIf { it in setOf("dark", "grey", "light") } ?: "dark"
+    fun saveModel3dBackground(context: Context, name: String) { prefs(context).edit().putString("model3d_background", name).apply() }
+    fun model3dGrid(context: Context): Boolean = prefs(context).getBoolean("model3d_grid", true)
+    fun saveModel3dGrid(context: Context, on: Boolean) { prefs(context).edit().putBoolean("model3d_grid", on).apply() }
+
     fun videoResizeMode(context: Context, uri: Uri): Int = prefs(context).getInt("video_resize_${keyFor(uri)}", 0)
     fun saveVideoResizeMode(context: Context, uri: Uri, mode: Int) {
         prefs(context).edit().putInt("video_resize_${keyFor(uri)}", mode).apply()
@@ -340,6 +350,9 @@ object ViewerStateStore {
 
     // ---- Office-style documents ----
     // The old per-kind layout choice (reflow / all slides / fit columns) is gone; saved values under "office_alt_*" are simply never read.
+    /** Word-processor documents: true = the Reading view (text reflowed), false (default) = real pages. One choice for all documents. */
+    fun documentReading(context: Context): Boolean = prefs(context).getBoolean("document_reading_view", false)
+    fun saveDocumentReading(context: Context, reading: Boolean) { prefs(context).edit().putBoolean("document_reading_view", reading).apply() }
     fun documentPosition(context: Context, uri: Uri): Int = prefs(context).getInt("doc_pos_${keyFor(uri)}", 0).coerceAtLeast(0)
     fun saveDocumentPosition(context: Context, uri: Uri, position: Int) {
         prefs(context).edit().putInt("doc_pos_${keyFor(uri)}", position.coerceAtLeast(0)).apply()

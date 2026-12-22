@@ -115,7 +115,7 @@ internal class XlsxReader(private val pkg: OfficePackage, private val encoder: I
                 if (f.child("strike")?.on() == true) deco.add("line-through")
                 if (deco.isNotEmpty()) sb.append("text-decoration:${deco.joinToString(" ")};")
                 colorOf(f.child("color"))?.let { sb.append("color:$it;") }
-                f.child("sz")?.a("val")?.toDoubleOrNull()?.let { if (Math.abs(it - 11.0) > 0.1) sb.append("font-size:${Html.pt(it)};") }
+                f.child("sz")?.a("val")?.toDoubleOrNull()?.let { if (Math.abs(it - 11.0) > 0.1) sb.append("font-size:${Html.px(it.coerceIn(4.0, 72.0) * SheetHtml.BASE_PX / 11.0)};") }
                 Html.fontStack(f.child("name")?.a("val"))?.let { sb.append("font-family:$it;") }
             }
             fills.getOrNull(xf.fillId)?.child("patternFill")?.let { pf ->
@@ -128,9 +128,9 @@ internal class XlsxReader(private val pkg: OfficePackage, private val encoder: I
                 edge(b.child("bottom"))?.let { sb.append("border-bottom:$it;") }
             }
             xf.align?.let { a ->
-                when (a.a("vertical")) { "top" -> sb.append("vertical-align:top;"); "center" -> sb.append("vertical-align:middle;") }
-                if (a.a("wrapText").let { it == "1" || it == "true" }) sb.append("white-space:pre-wrap;overflow-wrap:anywhere;")
-                a.a("indent")?.toDoubleOrNull()?.let { sb.append("padding-left:${Html.px(4 + it * 9)};") }
+                when (a.a("vertical")) { "top" -> sb.append("vertical-align:top!important;"); "center" -> sb.append("vertical-align:middle!important;") }
+                if (a.a("wrapText").let { it == "1" || it == "true" }) sb.append("white-space:pre-wrap;overflow-wrap:break-word;text-overflow:clip;")
+                a.a("indent")?.toDoubleOrNull()?.takeIf { it > 0 }?.let { sb.append("padding-left:${Html.px(6 + it * 9)};") }
             }
             sb.toString()
         }
@@ -163,6 +163,10 @@ internal class XlsxReader(private val pkg: OfficePackage, private val encoder: I
                             at("defaultRowHeight")?.toDoubleOrNull()?.let { m.defaultRowPx = it * 4 / 3 }
                         }
                         "sheetView" -> if (at("showGridLines") == "0" || at("showGridLines") == "false") m.showGrid = false
+                        "pane" -> if (at("state") == "frozen" || at("state") == "frozenSplit") {
+                            m.freezeCols = at("xSplit")?.toDoubleOrNull()?.toInt()?.coerceIn(0, 50) ?: 0
+                            m.freezeRows = at("ySplit")?.toDoubleOrNull()?.toInt()?.coerceIn(0, 200) ?: 0
+                        }
                         "col" -> {
                             val mn = at("min")?.toIntOrNull() ?: 1; val mx = (at("max")?.toIntOrNull() ?: mn).coerceAtMost(SheetHtml.MAX_COLS)
                             val w = (at("width")?.toDoubleOrNull() ?: 0.0) * 7 + 5
@@ -218,7 +222,7 @@ internal class XlsxReader(private val pkg: OfficePackage, private val encoder: I
                             val horizontal = xf?.align?.a("horizontal")
                             val align = when (horizontal) { "left" -> 'l'; "center", "centerContinuous" -> 'c'; "right" -> 'r'; "justify" -> 'j'; else -> if (kind == 'n') 'r' else if (kind == 'b') 'c' else 'l' }
                             val ref = cellRef
-                            m.put(rowNo, colNo, SheetModel.Cell(text, align, m.css(cssFor(cellS)), ref?.let { links[it] }))
+                            m.put(rowNo, colNo, SheetModel.Cell(text, align, m.css(cssFor(cellS)), ref?.let { links[it] }, numeric = kind == 'n'))
                         } else if (raw.isNullOrEmpty() && (cellS != 0) && colNo in 1..SheetHtml.MAX_COLS && rowNo > 0 && stored < SheetHtml.MAX_CELLS + 5000) {
                             // styled empty cell (fills / borders show)
                             val css = cssFor(cellS)
@@ -234,7 +238,7 @@ internal class XlsxReader(private val pkg: OfficePackage, private val encoder: I
         for ((ref, url) in links) {
             val (r, c) = cellPos(ref) ?: continue
             val cell = m.rows[r]?.cells?.get(c) ?: continue
-            m.rows[r]!!.cells[c] = SheetModel.Cell(cell.text, cell.align, cell.css, url)
+            m.rows[r]!!.cells[c] = SheetModel.Cell(cell.text, cell.align, cell.css, url, cell.numeric)
         }
         drawingId?.let { rels[it]?.target }?.let { drawing(it, m) }
         return m

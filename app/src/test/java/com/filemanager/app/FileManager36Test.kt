@@ -24,10 +24,11 @@ class FileManager36Test {
 
     // ---- Version and clean-up ------------------------------------------------------------------------------------
 
-    @Test fun theVersionIs36() {
+    @Test fun theVersionIsAtLeast36() {
         val gradle = File(appDir, "build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionName = \"3.6\""))
-        assertTrue(gradle.contains("versionCode = 18"))
+        val code = Regex("versionCode = (\\d+)").find(gradle)!!.groupValues[1].toInt()
+        assertTrue("3.6 was build 18; later builds only go up", code >= 18)
+        assertTrue(Regex("versionName = \"3\\.\\d+\"").containsMatchIn(gradle))
         assertTrue(gradle.contains("applicationId = \"com.filemanager.app\""))
     }
 

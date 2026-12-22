@@ -278,6 +278,70 @@ class HubTest {
         assertNull("an unanswered request goes away", a.hub.pendingShareRequest)
     }
 
+    @Test fun aPairedDeviceChangesFilesOnlyAfterTheOwnerAllowsIt() {
+        val a = Phone("A"); val b = Phone("B"); pairUp(a, b)
+        a.hub.available = true
+        val remote = b.provider(a)
+        remote.listChildren("")
+        try { remote.createDirectory("", "New"); fail("changes are off until the owner allows them") } catch (e: StorageException) {
+            assertEquals(StorageException.Kind.DENIED, e.kind); assertTrue(e.message.orEmpty(), e.message.orEmpty().contains("doesn't allow"))
+        }
+        assertFalse(File(a.root, "New").exists())
+        assertEquals("B", a.hub.pendingChangeRequest?.name)
+        // The owner taps Allow: B's open session works at once.
+        a.hub.setMayChange(b.id, true)
+        assertNull(a.hub.pendingChangeRequest)
+        assertTrue(a.hub.devices().first { it.deviceId == b.id }.mayChange)
+        remote.createDirectory("", "New")
+        assertTrue(File(a.root, "New").isDirectory)
+        // And stops at once when switched off again.
+        a.hub.setMayChange(b.id, false)
+        try { remote.createDirectory("", "Again"); fail() } catch (e: StorageException) { assertEquals(StorageException.Kind.DENIED, e.kind) }
+        assertFalse(File(a.root, "Again").exists())
+    }
+
+    @Test fun aDeviceThatMayChangeCanDelete() {
+        val a = Phone("A"); val b = Phone("B"); pairUp(a, b)
+        a.hub.available = true; a.hub.setMayChange(b.id, true)
+        a.write("Download/report.txt", "x")
+        val remote = b.provider(a)
+        remote.listChildren("")
+        remote.delete("Download/report.txt")
+        // This test hub has no bin hook, so it is deleted for good; the real app passes one (see AppServices).
+        assertFalse(File(a.root, "Download/report.txt").exists())
+    }
+
+    @Test fun theOwnerIsAskedToAllowChangesAtMostOncePerFiveMinutes() {
+        val a = Phone("A"); val b = Phone("B"); pairUp(a, b); a.hub.available = true
+        val remote = b.provider(a)
+        fun tryChange() { try { remote.createDirectory("", "X${clock.get()}") } catch (_: StorageException) { } }
+        tryChange(); assertNotNull(a.hub.pendingChangeRequest)
+        a.hub.declineChangeRequest(); assertNull(a.hub.pendingChangeRequest)
+        tryChange(); assertNull("declined a moment ago: not asked again", a.hub.pendingChangeRequest)
+        clock.addAndGet(ShareRequestTiming.ASK_AGAIN_MS + 1_000)
+        tryChange(); assertNotNull(a.hub.pendingChangeRequest)
+        clock.addAndGet(ShareRequestTiming.EXPIRES_MS + 1_000)
+        assertNull("an unanswered request goes away", a.hub.pendingChangeRequest)
+    }
+
+    @Test fun theAllowanceBelongsToOneDeviceAndIsForgottenWithIt() {
+        val a = Phone("A"); val b = Phone("B"); val c = Phone("C")
+        pairUp(a, b); pairUp(a, c)
+        a.hub.available = true
+        a.hub.setMayChange(b.id, true)
+        assertTrue(a.hub.devices().first { it.deviceId == b.id }.mayChange)
+        assertFalse(a.hub.devices().first { it.deviceId == c.id }.mayChange)
+        val remoteC = c.provider(a)
+        remoteC.listChildren("")
+        try { remoteC.createDirectory("", "FromC"); fail() } catch (e: StorageException) { assertEquals(StorageException.Kind.DENIED, e.kind) }
+        a.hub.setCommonStorage(b.id, false)
+        assertTrue("other settings do not reset it", a.hub.devices().first { it.deviceId == b.id }.mayChange)
+        a.hub.rename(b.id, "Bee")
+        assertTrue("renaming does not reset it", a.hub.devices().first { it.deviceId == b.id }.mayChange)
+        a.hub.remove(b.id)
+        assertNull(a.hub.devices().firstOrNull { it.deviceId == b.id })
+    }
+
     @Test fun pairingTeachesTheShowingPhoneWhereTheScanningPhoneIs() {
         val a = Phone("A"); val b = Phone("B")
         pairUp(a, b)

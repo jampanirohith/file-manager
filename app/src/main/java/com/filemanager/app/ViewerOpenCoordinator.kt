@@ -1,6 +1,7 @@
 package com.filemanager.app
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -52,10 +53,31 @@ object ViewerOpenCoordinator {
     }
 
     /**
+     * The Intent that lets Android's own "Open with" chooser decide: a plain VIEW of the file with its type, not addressed to any app and
+     * not wrapped in a chooser of ours. Android then opens the app the person already made the default for that kind of file, and
+     * otherwise shows its chooser (with "Just once" / "Always"), where File Manager's viewers are one of the apps listed. The neighbours
+     * of a picture or video travel in the ClipData, in order, so File Manager's viewer can still swipe through them when it is picked.
+     * [mime] is the type from the name (never what a sender claimed); [uris][start] is the file that was tapped.
+     */
+    fun systemChoiceIntent(uris: List<Uri>, start: Int, name: String, mime: String): Intent {
+        val first = uris[start.coerceIn(0, uris.size - 1)]
+        val clip = ClipData.newRawUri(name, uris[0])
+        for (i in 1 until uris.size) clip.addItem(ClipData.Item(uris[i]))
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(first, mime)
+            clipData = clip
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    /**
      * Opens [files][start] in its viewer, with its picture / video neighbours as a collection. Returns immediately; the probe runs on a
      * worker thread and the viewer is started on the main thread unless the activity has gone. [onFailure] gets a short message.
+     *
+     * With [systemChoice] the file is handed to Android's own "Open with" (see [systemChoiceIntent]) and File Manager's viewer is only
+     * used when nothing else can take the file, so a file never opens inside this app without the person having been able to pick.
      */
-    fun openLocal(activity: Activity, files: List<File>, start: Int, onFailure: (String) -> Unit) {
+    fun openLocal(activity: Activity, files: List<File>, start: Int, onFailure: (String) -> Unit, systemChoice: Boolean = false) {
         Thread({
             try {
                 val chosen = files[start]
@@ -64,8 +86,9 @@ object ViewerOpenCoordinator {
                 val intent = if (group.size > 1) {
                     ViewerRouter.forwardCollectionIntent(activity, group.map { uriFor(activity, it) }, at, first.type)
                 } else first.intent
-                Log.i(TAG, "File manager open name=${Redact.name(first.name)}, detected=${first.type}, probeMs=${first.probeMs}, group=${group.size}")
-                activity.runOnUiThread { if (!activity.isFinishing && !activity.isDestroyed) startViewer(activity, intent, onFailure) }
+                val system = if (systemChoice) systemChoiceIntent(group.map { uriFor(activity, it) }, at, first.name, FileTypeDetector.mimeForName(first.name)) else null
+                Log.i(TAG, "File manager open name=${Redact.name(first.name)}, detected=${first.type}, probeMs=${first.probeMs}, group=${group.size}, systemChoice=$systemChoice")
+                activity.runOnUiThread { if (!activity.isFinishing && !activity.isDestroyed) startViewer(activity, system, intent, onFailure) }
             } catch (e: Exception) {
                 Log.e(TAG, "File manager open failed: ${Redact.error(e)}")
                 activity.runOnUiThread { onFailure("Couldn't open this file") }
@@ -73,7 +96,11 @@ object ViewerOpenCoordinator {
         }, "uv-open").start()
     }
 
-    private fun startViewer(activity: Activity, intent: Intent, onFailure: (String) -> Unit) {
-        try { activity.startActivity(intent) } catch (e: Exception) { Log.e(TAG, "Failed to start a viewer: ${Redact.error(e)}"); onFailure("Couldn't open this file") }
+    /** Tries Android's choice first when there is one, and File Manager's own viewer when Android has no app (or refuses). */
+    private fun startViewer(activity: Activity, system: Intent?, builtIn: Intent, onFailure: (String) -> Unit) {
+        if (system != null) {
+            try { activity.startActivity(system); return } catch (e: Exception) { Log.w(TAG, "No app took the file, using the built-in viewer: ${Redact.error(e)}") }
+        }
+        try { activity.startActivity(builtIn) } catch (e: Exception) { Log.e(TAG, "Failed to start a viewer: ${Redact.error(e)}"); onFailure("Couldn't open this file") }
     }
 }

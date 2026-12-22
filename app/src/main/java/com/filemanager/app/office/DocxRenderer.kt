@@ -149,6 +149,19 @@ internal class DocxRenderer(private val pkg: OfficePackage, private val encoder:
     private val endIds = ArrayList<String>()
     private var maxPageWidthPt = 612.0
 
+    /** Complex fields being read (nesting allowed) and the kind of simple field being written; only page-number fields matter. */
+    private class Field { val instr = StringBuilder(); var inResult = false; var kind = ' ' }
+    private val fields = ArrayList<Field>()
+    private var simpleKind = ' '
+
+    /** 'p' = the page number, 'n' = the number of pages, ' ' = anything else. */
+    private fun fieldKind(instr: String?): Char {
+        val w = instr?.trim()?.uppercase(java.util.Locale.ROOT)?.split(Regex("[\\s\\\\]+"))?.firstOrNull() ?: return ' '
+        return when (w) { "PAGE" -> 'p'; "NUMPAGES", "SECTIONPAGES" -> 'n'; else -> ' ' }
+    }
+
+    private fun pageFieldNow(): Char = simpleKind.takeIf { it != ' ' } ?: fields.lastOrNull { it.inResult && it.kind != ' ' }?.kind ?: ' '
+
     private fun loadNotes(part: String, tag: String): Map<String, XNode> {
         val b = pkg.bytes(part, 8L * 1024 * 1024) ?: return emptyMap()
         val r = runCatching { XNode.parse(b) }.getOrNull() ?: return emptyMap()
@@ -164,7 +177,7 @@ internal class DocxRenderer(private val pkg: OfficePackage, private val encoder:
         budget = Budget()
         imgs = ImageCache(pkg, encoder, budget)
         numbering.reset()
-        footIds.clear(); endIds.clear()
+        footIds.clear(); endIds.clear(); fields.clear(); simpleKind = ' '
 
         val sections = ArrayList<Section>()
         var cur = Section(StringBuilder(), null)
@@ -190,29 +203,47 @@ internal class DocxRenderer(private val pkg: OfficePackage, private val encoder:
         maxPageWidthPt = 0.0
         val notes = notesHtml()
         sections.forEachIndexed { idx, s ->
-            val pg = pageProps(s.sect ?: last)
+            val sect = s.sect ?: last
+            val pg = pageProps(sect)
             maxPageWidthPt = maxOf(maxPageWidthPt, pg.w)
-            val css = StringBuilder("class=\"paper\" style=\"")
-            if (!alt) css.append("width:${Html.pt(pg.w)};min-height:${Html.pt(pg.h)};")
-            css.append("padding:${Html.pt(pg.top)} ${Html.pt(pg.right)} ${Html.pt(pg.bottom)} ${Html.pt(pg.left)};")
-            if (pg.cols > 1 && !alt) css.append("column-count:${pg.cols};column-gap:${Html.pt(pg.colGap)};")
-            pageBackground?.let { css.append("background:$it;") }
-            css.append("\">")
-            out.append("<div ").append(css)
-            headerFooter(s.sect ?: last, "header", idx == 0)?.let { out.append("<div class=\"hf\">").append(it).append("</div>") }
-            out.append(s.html)
-            if (idx == sections.size - 1 && notes.isNotEmpty()) out.append(notes)
-            headerFooter(s.sect ?: last, "footer", idx == 0)?.let { out.append("<div class=\"hf\">").append(it).append("</div>") }
-            out.append("</div>")
+            val flow = StringBuilder(s.html.length + notes.length)
+            flow.append(s.html)
+            if (idx == sections.size - 1 && notes.isNotEmpty()) flow.append(notes)
+            if (alt) {
+                // Reading layout: one continuous column of the text itself; headers, footers and page numbers belong to printed pages.
+                val css = StringBuilder("class=\"paper\" style=\"")
+                css.append("padding:${Html.pt(pg.top)} ${Html.pt(pg.right)} ${Html.pt(pg.bottom)} ${Html.pt(pg.left)};")
+                pageBackground?.let { css.append("background:$it;") }
+                css.append("\">")
+                out.append("<div ").append(css)
+                out.append(flow)
+                out.append("</div>")
+            } else {
+                // Page layout: the section's flow plus its page geometry. The page script cuts it into real pages (see [Pager]);
+                // without it the section is one tall sheet, as printed width.
+                val fallback = StringBuilder("width:${Html.pt(pg.w)};min-height:${Html.pt(pg.h)};")
+                fallback.append("padding:${Html.pt(pg.top)} ${Html.pt(pg.right)} ${Html.pt(pg.bottom)} ${Html.pt(pg.left)};")
+                if (pg.cols > 1) fallback.append("column-count:${pg.cols};column-gap:${Html.pt(pg.colGap)};")
+                pageBackground?.let { fallback.append("background:$it;") }
+                val titlePg = sect?.child("titlePg") != null
+                val hFirst = if (titlePg) headerFooterPart(sect, "header", "first") else null
+                val hDef = headerFooterPart(sect, "header", "default")
+                val fFirst = if (titlePg) headerFooterPart(sect, "footer", "first") else null
+                val fDef = headerFooterPart(sect, "footer", "default")
+                out.append(Pager.section(
+                    Pager.Box(pg.w * 4.0 / 3.0, pg.h * 4.0 / 3.0, pg.top * 4.0 / 3.0, pg.right * 4.0 / 3.0, pg.bottom * 4.0 / 3.0, pg.left * 4.0 / 3.0, pg.headerAt * 4.0 / 3.0, pg.footerAt * 4.0 / 3.0),
+                    pg.cols, pageBackground, fallback.toString(), titlePg, hFirst, hDef, fFirst, fDef, firstIsShown = idx == 0 && titlePg, flow = flow.toString(),
+                ))
+            }
         }
         if (budget.truncated) out.append("<div class=\"cut\">This document is very large, so only the first part is shown.</div>")
         if (maxPageWidthPt <= 0.0) maxPageWidthPt = 612.0
-        return Html.page(title, theme, if (alt) null else viewportWidthPx, CSS, out.toString().let { if (alt) "<div class=\"alt\">$it</div>" else "<div class=\"doc\">$it</div>" }, fit)
+        return Html.page(title, theme, if (alt) null else viewportWidthPx, CSS + if (alt) "" else Pager.CSS, out.toString().let { if (alt) "<div class=\"alt\">$it</div>" else "<div class=\"doc\">$it</div>" }, fit, paged = !alt)
     }
 
     // ---------------------------------------------------------------- pages / headers
 
-    private class Page(val w: Double, val h: Double, val top: Double, val right: Double, val bottom: Double, val left: Double, val cols: Int, val colGap: Double)
+    private class Page(val w: Double, val h: Double, val top: Double, val right: Double, val bottom: Double, val left: Double, val cols: Int, val colGap: Double, val headerAt: Double = 36.0, val footerAt: Double = 36.0)
 
     private fun pageProps(s: XNode?): Page {
         val sz = s?.child("pgSz"); val mar = s?.child("pgMar"); val cols = s?.child("cols")
@@ -221,15 +252,13 @@ internal class DocxRenderer(private val pkg: OfficePackage, private val encoder:
         if (sz?.a("orient") == "landscape" && w < h) { val t = w; w = h; h = t }
         val left = tw(mar, "left", 1440.0); val right = tw(mar, "right", 1440.0)
         return Page(w.coerceIn(100.0, 3000.0), h.coerceIn(100.0, 4000.0), tw(mar, "top", 1440.0).coerceAtMost(h / 2), right.coerceAtMost(w / 3), tw(mar, "bottom", 1440.0).coerceAtMost(h / 2), left.coerceAtMost(w / 3),
-            (cols?.a("num")?.toIntOrNull() ?: 1).coerceIn(1, 6), tw(cols, "space", 720.0))
+            (cols?.a("num")?.toIntOrNull() ?: 1).coerceIn(1, 6), tw(cols, "space", 720.0), tw(mar, "header", 720.0).coerceIn(0.0, h / 3), tw(mar, "footer", 720.0).coerceIn(0.0, h / 3))
     }
 
-    private fun headerFooter(s: XNode?, kind: String, first: Boolean): String? {
+    /** One header or footer part of a section by its reference type ("first", "default"), as HTML; null when there is none. */
+    private fun headerFooterPart(s: XNode?, kind: String, type: String): String? {
         if (s == null) return null
-        val refs = s.childs("${kind}Reference")
-        val titlePg = s.child("titlePg") != null
-        val pick = (if (first && titlePg) refs.firstOrNull { it.a("type") == "first" } else null)
-            ?: refs.firstOrNull { it.a("type") == "default" } ?: return null
+        val pick = s.childs("${kind}Reference").firstOrNull { (it.a("type") ?: "default") == type } ?: return null
         val rel = rels[pick.q("r:id") ?: pick.a("id") ?: return null] ?: return null
         val node = pkg.bytes(rel.target, 4L * 1024 * 1024)?.let { runCatching { XNode.parse(it) }.getOrNull() } ?: return null
         val sb = StringBuilder()
@@ -384,7 +413,12 @@ internal class DocxRenderer(private val pkg: OfficePackage, private val encoder:
                     inline(el, baseR, chain, out, noteMode)
                     if (href != null) out.append("</a>")
                 }
-                "ins", "smartTag", "fldSimple", "customXml", "dir", "bdo" -> inline(el, baseR, chain, out, noteMode)
+                "fldSimple" -> {
+                    val saved = simpleKind
+                    fieldKind(el.a("instr")).let { if (it != ' ') simpleKind = it }
+                    try { inline(el, baseR, chain, out, noteMode) } finally { simpleKind = saved }
+                }
+                "ins", "smartTag", "customXml", "dir", "bdo" -> inline(el, baseR, chain, out, noteMode)
                 "sdt" -> el.child("sdtContent")?.let { inline(it, baseR, chain, out, noteMode) }
                 "bookmarkStart" -> el.a("name")?.let { out.append("<a id=\"bm_").append(it.replace(Regex("[^A-Za-z0-9_-]"), "_")).append("\"></a>") }
                 "oMath", "oMathPara" -> out.append("<i>").append(Html.esc(el.findAll("t").joinToString("") { it.allText() })).append("</i>")
@@ -409,7 +443,18 @@ internal class DocxRenderer(private val pkg: OfficePackage, private val encoder:
         val open = css != null || rtl
         if (open) { out.append("<span"); if (rtl) out.append(" dir=\"rtl\""); if (css != null) out.append(" style=\"").append(css).append('"'); out.append('>') }
         for (c in r.elements()) when (c.local) {
-            "t" -> out.append(Html.escSpaces(c.allText()))
+            "fldChar" -> when (c.a("fldCharType")) {
+                "begin" -> if (fields.size < 8) fields.add(Field())
+                "separate" -> fields.lastOrNull()?.let { it.inResult = true; it.kind = fieldKind(it.instr.toString()) }
+                "end" -> if (fields.isNotEmpty()) fields.removeAt(fields.size - 1)
+            }
+            "instrText" -> fields.lastOrNull()?.takeIf { !it.inResult && it.instr.length < 200 }?.instr?.append(c.allText())
+            "t" -> {
+                // The page number and page count are worked out per printed page by the page script; the saved text is the fallback.
+                val kind = pageFieldNow()
+                if (kind == ' ') out.append(Html.escSpaces(c.allText()))
+                else out.append("<span class=\"pgn\" data-f=\"").append(kind).append("\">").append(Html.escSpaces(c.allText())).append("</span>")
+            }
             "tab", "ptab" -> out.append("<span class=\"tab\"></span>")
             "br" -> when (c.a("type")) {
                 "page" -> { out.append("</span>".takeIf { open } ?: ""); out.append("<span class=\"pgbrk-i\"></span>"); if (open) { out.append("<span"); if (css != null) out.append(" style=\"").append(css).append('"'); out.append('>') } }
