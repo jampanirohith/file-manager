@@ -1,110 +1,104 @@
 # File Manager
 
-A modern file manager and file viewer for managing, transferring, syncing, and opening files across your devices and cloud storage.
+A modern file manager for browsing, organizing, transferring, syncing, and viewing files across local storage, connected Android devices, and cloud storage.
 
-The current application is built for **Android**. **PC and desktop support are planned**, but a desktop client is not included yet.
+**Android is the current platform.** Windows, macOS, and Linux support are planned for the future; desktop applications are not available yet.
 
-File Manager brings local storage, removable drives, paired Android devices, Common Storage, and multiple Google Drive accounts into one interface. It also includes built-in viewers for documents, media, archives, text, and 3D models, with optional offline access for files and folders you choose to keep.
+File Manager brings internal storage, removable drives, paired devices, Common Storage, and multiple Google Drive accounts into one place. It includes built-in viewers for documents, media, archives, text, and 3D models, along with offline access for files and folders you choose to keep.
 
 ## Features
 
-### Home and quick access
+### Storage and file management
 
-- **Storage overview:** view internal storage, available SD cards and USB drives, Common Storage, each paired device, and each connected Google Drive account. Storage cards show their identity, availability, and capacity information.
-- **File categories:** browse this device's Images, Videos, Audio, Documents, Downloads, and APKs. Photo albums, video durations, audio artwork, document-type tabs, and file details make large collections easier to navigate. Category indexes and thumbnails are cached locally so repeat visits can load quickly.
-- **Recently deleted:** recover deleted items during the 30-day retention period.
-- **Home-screen shortcuts:** pin a storage, folder, or individual file to the Android launcher.
-- **Quick access widget:** add multiple locations, folders, and files to a scrolling widget with support for up to 24 entries. Manage or remove pinned entries in Settings. Unavailable or deleted targets show a message instead of opening a blank screen.
-- **Responsive layout:** Home, Browse, viewers, and settings adapt to the available window size, including phones, tablets, landscape, split-screen, and floating windows.
+- Browse internal storage, supported SD cards and USB drives, paired Android devices, Common Storage, and multiple Google Drive accounts.
+- View Images, Videos, Audio, Documents, Downloads, and APKs in dedicated categories.
+- Navigate with breadcrumbs and switch between list and grid layouts.
+- Sort files, show or hide hidden items, refresh folders, and search within the current location or across storage locations.
+- Select individual or multiple items to copy, move, share, rename, inspect, open, or delete.
+- Transfer files between supported storage locations with background progress, cancellation, and retry.
+- Recover deleted items from Recently deleted for up to 30 days.
 
-### Browse and file management
+### Home screen and quick access
 
-- Navigate folders with breadcrumbs and switch between list and grid layouts.
-- Sort files and folders, show or hide hidden items, refresh locations, and search the current location or broaden the search to other storage locations.
-- Select one or many items to copy, move, share, delete, rename, inspect, or open with another application.
-- Copy and move files between supported writable locations, including internal storage, removable storage, Common Storage, paired devices, and Google Drive.
-- Transfers run as background jobs with progress, cancellation, and retry support.
-- Deleted local files are placed in Recently deleted for 30 days. Deletions made remotely are sent to the owner's Recently deleted area.
+- View storage cards with location and capacity information.
+- Pin storage locations, folders, and files to the Android home screen.
+- Add up to 24 pinned items to the Quick access widget.
+- Open pinned items directly in File Manager and manage widget entries in Settings.
+- Receive a clear message when a pinned file, folder, or storage location is unavailable.
 
-### Removable and local storage
+### Connect and manage other devices
 
-Browse files on the device's internal storage and supported SD cards or USB storage. Each mounted volume is treated as a separate location. Storage access is requested through Android's permission flow; the app explains why broad file access is needed before directing you to the system settings page.
+- Pair File Manager installations using a QR code or one-time code over the same Wi-Fi network or a shared phone hotspot.
+- Browse shared storage on paired Android devices, search files, preview content, and copy files between devices.
+- Stream supported remote audio and video; other files are transferred or cached with progress and cancellation controls.
+- Reopen saved folder views when a paired device is temporarily unavailable.
+- Allow a trusted paired device to create folders, rename, move, delete, and send files only after the device owner explicitly grants permission. The owner can revoke this access at any time.
+- Remote deletions are placed in the owner's Recently deleted area.
 
-### Pair and manage other devices
+### Common Storage and sync
 
-- Pair File Manager installations using a QR code or a typed one-time code while both devices are on the **same Wi-Fi network**. A phone hotspot can also be used.
-- Browse the available storage locations and folders on a paired Android device, search its files, view previews, and copy items between devices.
-- Open remote audio and video while the data is being received when the source supports streaming. Other file types are downloaded or cached with progress and cancellation controls.
-- Previously opened folder listings can remain browsable from their saved view when the other device is temporarily unavailable. Previously opened files may remain cached for a limited period.
-- By default, a paired device cannot change the owner's files. The owner can explicitly enable **Allow changes** for an individual paired device. Once allowed, that device can create folders, rename, move within a storage, delete, and send files to the owner's device. The owner can revoke this permission at any time.
-- The owner controls which devices are paired, which devices are allowed to make changes, and whether the device is available to other paired devices.
+Common Storage is a shared folder synchronised between participating devices and available locally for offline use.
 
-### Common Storage and synchronisation
+- Synchronise when paired devices are reachable, with background sync when enabled.
+- Transfer only content that has changed.
+- Preserve conflicting edits as separate copies.
+- Keep deleted items in Recently deleted for 30 days.
+- Manage whether each paired device participates in Common Storage.
 
-Common Storage is a shared, hidden folder synchronised between your paired devices. It is available locally on each participating device and can be used while offline.
+### Offline access
 
-- Synchronisation runs when participating devices are reachable and can also run in the background when enabled.
-- Changes are checked and transferred between devices; unchanged files do not need to be retransmitted.
-- Conflicting edits are preserved as separate copies rather than silently discarding one version.
-- Deletions are retained in Recently deleted for 30 days.
-- Synchronisation requires the devices to be on the same local network and the relevant sharing and permissions to be enabled.
-
-### Save files and folders offline
-
-Save selected files or entire folders from paired devices and Google Drive for access without a connection to the source.
-
-- Folder downloads are planned before transfer and include the folder structure needed to browse them offline.
-- Downloads show progress and support cancellation and retry.
-- Update an offline copy to fetch changed content, or remove it to free local storage.
-- Manage saved items and their storage usage in **Settings → Saved offline**.
-- Offline copies remain until you remove them. Clearing temporary files does not remove saved offline content.
+- Save individual files or entire folders from paired devices and Google Drive for offline access.
+- Browse saved folder structures and open saved files without a connection to the source.
+- Update offline copies to download changes, or remove them to free storage.
+- View and manage saved content in **Settings → Saved offline**.
 
 ### Google Drive
 
-Connect multiple Google accounts, with a separate storage entry for each account. The account email is shown to distinguish them.
+Connect multiple Google accounts, each shown as a separate storage location identified by its email address.
 
-Supported operations include:
-
-- Browse and search Drive files and folders.
-- Download and open files; upload files with resumable transfer support.
+- Browse and search files and folders.
+- Download and open files.
+- Upload files with resumable transfers.
 - Rename, move, and move items to Trash.
-- View storage quota and export Google Docs, Sheets, and Slides into compatible Office formats for viewing.
-- Save files and folders offline.
+- View storage quota.
+- Open Google Docs, Sheets, and Slides through compatible Office exports.
+- Save files and folders for offline access.
 
-Google's own account chooser and sign-in flow are used. File Manager does not ask for or store your Google password. Drive access requires Google Play services and an OAuth client configured by the person building or publishing the app. See [Google Drive setup](#google-drive-setup).
+Sign-in uses Google's account flow. File Manager does not ask for or store your Google password. Google Drive requires an OAuth client configured by the app developer; see [Google Drive setup](#google-drive-setup).
 
-### Built-in viewers
+### Built-in file viewers
 
-| File type | Capabilities |
+| File type | Features |
 |---|---|
-| **Images and SVG** | Full-screen viewing, pinch and double-tap zoom, panning, rotation, swipe navigation through neighbouring pictures, and drag-down to close. Set a picture as the home-screen wallpaper, lock-screen wallpaper, or both, with Android's crop and preview flow. |
-| **Video** | LibVLC playback, playback speed, subtitles, audio-track selection, picture-in-picture, fit/fill, orientation controls, repeat modes, and control locking. Videos opened as a collection can play in sequence. |
-| **Audio** | Media3 background playback, queue controls, sleep timer, and album artwork. The player rearranges artwork and controls for wider windows. |
-| **PDF** | Progressive page rendering, fit-to-width layout, pinch zoom, text search and selection, links, outlines, page thumbnails, printing, and password-protected PDFs using the standard RC4, AES-128, and AES-256 security methods. |
-| **Office documents** | In-app viewing for modern Word, Excel, PowerPoint, and OpenDocument formats. Documents support page view with page dimensions, margins, headers, footers, and page numbers, plus a continuous Reading view. Spreadsheets preserve column sizing and frozen rows or columns; presentations retain their slide layout. |
-| **3D models** | GLB, glTF, OBJ, STL, PLY, DAE/Collada, 3MF, and FBX. Rotate, pan, zoom, reset or auto-rotate the view, show wireframe or a floor grid, adjust the background and axis orientation, inspect model statistics, and play embedded animations when available. |
-| **Text and code** | Searchable text, syntax highlighting, and support for Markdown, JSON, and CSV. Very large files use a paged reader. |
-| **HTML** | In-app HTML viewing with online resources disabled by default. External resources can be allowed explicitly for an individual document. |
-| **Archives and comics** | Browse and preview ZIP, 7z, and CBZ archives; extract files with path and size safeguards; and read CBZ comics. Password prompts support ZipCrypto and WinZip AES-protected ZIP entries, as well as password-protected 7z archives. |
-| **Other files** | File information, text or hexadecimal fallback where appropriate, and the option to open the file with another application. |
+| **Images and SVG** | Full-screen viewing, pinch and double-tap zoom, pan, rotate, swipe through neighbouring images, drag down to close, and set an image as the home-screen or lock-screen wallpaper. |
+| **Video** | LibVLC playback, playback speed, subtitles, audio-track selection, picture-in-picture, fit/fill, orientation control, repeat modes, and control locking. |
+| **Audio** | Background playback, queue controls, sleep timer, and album artwork. |
+| **PDF** | Page rendering, fit-to-width, zoom, text search and selection, links, printing, and password-protected PDFs using supported RC4, AES-128, and AES-256 security methods. |
+| **Office documents** | In-app viewing for DOCX, XLSX, PPTX, and OpenDocument formats. Documents support paged and Reading views; spreadsheets preserve column widths and frozen rows or columns; presentations retain slide layouts. |
+| **3D models** | GLB, glTF, OBJ, STL, PLY, DAE/Collada, 3MF, and FBX. Rotate, pan, zoom, auto-rotate, wireframe, floor grid, background and axis options, model information, and embedded animations where available. |
+| **Text and code** | Searchable text, syntax highlighting, and Markdown, JSON, and CSV viewing. Large files use a paged reader. |
+| **HTML** | In-app HTML viewing. Online resources are disabled by default and can be allowed for an individual document. |
+| **Archives and comics** | Browse and preview ZIP, 7z, and CBZ files; extract with path and size safeguards; read CBZ comics; and open password-protected ZIP and 7z archives using supported encryption methods. |
+| **Other files** | File information, text or hexadecimal fallback where appropriate, and the option to open with another application. |
 
-The app can also receive files from other Android apps through Android's `VIEW`, `SEND`, and `SEND_MULTIPLE` actions. In **Settings → Files → Open files with**, choose Android's system app chooser or File Manager's own viewers as the default opening behaviour.
+File Manager can receive files from other Android apps through Android's **Open with** and **Share** actions. Choose whether files open through Android's app chooser or File Manager's own viewers in **Settings → Files → Open files with**.
 
-### Interface and design
+### Interface
 
-The interface uses a true-black canvas (`#000000`), dark surfaces (`#1A1A1A`), a green accent (`#0DDC96`), and the Plus Jakarta Sans typeface. Navigation uses a bottom bar on compact portrait windows and a side rail on wider or shorter windows. Menus and panels reposition to remain usable in small windows, landscape layouts, and tablet layouts. There is currently no light theme.
+The interface uses a true-black background, dark surfaces, a green accent, and the Plus Jakarta Sans typeface. Layouts adapt to phones, tablets, landscape, split-screen, and floating windows. Compact portrait windows use bottom navigation; wider or shorter windows use a side rail.
 
 ## Platform and technology
 
 - **Current platform:** Android 9 (API 28) and newer.
 - **Application ID:** `com.filemanager.app`.
 - **Language:** Kotlin.
-- **UI:** Android Views, primarily created programmatically; Jetpack Compose is not used.
-- **Storage design:** provider-based storage layer for local, removable, paired-device, Common Storage, and Drive locations.
-- **Media:** LibVLC for video and AndroidX Media3 for audio.
-- **3D and Office rendering:** bundled local viewer assets in a restricted WebView. The 3D viewer uses three.js and Draco support.
+- **Interface:** Android Views, primarily created programmatically.
+- **Storage architecture:** provider-based support for local, removable, paired-device, Common Storage, and Google Drive locations.
+- **Media playback:** LibVLC for video and AndroidX Media3 for audio.
+- **3D rendering:** three.js with Draco support, bundled for local offline viewing.
+- **Office rendering:** bundled viewer assets running in a restricted WebView.
 
-Desktop/PC support is a planned direction for the project. The current application, storage integrations, and user interface are Android-specific; no Windows, macOS, or Linux client is available yet.
+The project is intended to expand beyond Android. Windows, macOS, and Linux support is planned, but the current source code and integrations are Android-specific.
 
 ## Build from source
 
@@ -115,7 +109,7 @@ Desktop/PC support is a planned direction for the project. The current applicati
 - Android SDK Platform 37
 - Network access for the initial Gradle dependency download
 
-### Build and test
+### Build, test, and lint
 
 Run these commands from the repository root:
 
@@ -130,7 +124,7 @@ Run these commands from the repository root:
 ./gradlew :app:lintDebug
 ```
 
-Keep the executable permission on `gradlew` when cloning, packaging, or transferring the repository. If it is missing, restore it with:
+Ensure that `gradlew` retains its executable permission. Restore it when needed with:
 
 ```bash
 chmod +x gradlew
@@ -138,114 +132,54 @@ chmod +x gradlew
 
 ## Google Drive setup
 
-Google Drive requires an OAuth client created by the app developer. The credentials are not embedded in the source tree.
+Google Drive requires an Android OAuth client configured by the app developer. OAuth credentials are not included in the source tree.
 
 1. Create a project in the [Google Cloud Console](https://console.cloud.google.com/) and enable the Google Drive API.
-2. Configure the OAuth consent screen with the app name, support email, developer contact, and public Privacy Policy and Terms of Service URLs. Add the Drive scope `https://www.googleapis.com/auth/drive` and add test accounts while developing.
-3. Create an **Android OAuth client ID** using the application ID `com.filemanager.app` and the SHA-1 fingerprint of the key used to sign the installed build. Run `./gradlew :app:signingReport` to view signing fingerprints. The app also exposes the installed package name and signing fingerprint in **Settings → About → Diagnostics**.
-4. Install the app and choose **Add storage → Google Drive**. Complete Google's account and consent flow.
+2. Configure the OAuth consent screen with the application details, support contact, and public Privacy Policy and Terms of Service URLs. Add the Drive scope `https://www.googleapis.com/auth/drive` and add test accounts during development.
+3. Create an **Android OAuth client ID** using the application ID `com.filemanager.app` and the SHA-1 fingerprint of the signing key. Obtain signing fingerprints with:
 
-The app uses the broad Drive scope so it can manage files that it did not create. Google classifies this as a restricted scope; distribution beyond configured test users can require Google's app verification and security assessment. Google Play services are required for sign-in.
+   ```bash
+   ./gradlew :app:signingReport
+   ```
+
+4. Install the app and select **Add storage → Google Drive** to complete Google's sign-in and consent flow.
+
+The app uses the broad Drive scope so it can manage files it did not create. Google classifies this as a restricted scope; public distribution may require Google's app verification and security assessment. Google Play services are required for sign-in.
 
 ## Permissions
 
-Permissions are requested or used for the following purposes:
+File Manager uses Android permissions for shared file access, media categories, local-network communication, network connectivity, foreground transfers and playback, notifications, and setting a selected image as wallpaper. Permissions are requested when the related feature needs them.
 
-| Access | Purpose |
-|---|---|
-| **All files access** (`MANAGE_EXTERNAL_STORAGE`) | Full file-management access across shared storage. The app explains the need and sends the user to Android's settings page to grant it. |
-| **Media permissions** (`READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_MEDIA_AUDIO`, or legacy storage permissions on older Android versions) | Display media categories and support limited access when full file access is not granted. |
-| **Local network access** | Discover and communicate with paired devices on the local Wi-Fi network on Android versions that require this permission. |
-| **Network access** | Google Drive connectivity and the optional ability for an individual HTML document to load online resources when explicitly allowed. |
-| **Foreground services and notifications** | Keep user-visible transfers, device availability, synchronisation, and background audio playback running according to Android's service rules. |
-| **Set wallpaper** (`SET_WALLPAPER`) | Apply a picture selected in the image viewer as device wallpaper. This is a normal Android permission. |
+Full file management uses Android's **All files access** permission. Without it, access to general folders is limited by Android, while supported media categories and files received from other apps remain available. Google Play restricts this permission and requires an eligible use case and declaration for Play distribution.
 
-Without All files access, general folder management is limited; media categories and files received from other apps remain available where Android permits them. Google Play restricts `MANAGE_EXTERNAL_STORAGE` and requires an approved use case and declaration for Play distribution.
-
-The app itself does not request camera, location, contacts, or microphone permissions. QR pairing uses Google's Code Scanner through Google Play services; entering the pairing code manually is also supported.
+The app does not request camera, location, contacts, or microphone permissions. QR pairing uses Google's Code Scanner through Google Play services; manual code entry is also supported.
 
 ## Privacy and security
 
-- File Manager has **no advertising, analytics, crash-reporting service, or third-party tracking SDKs**.
-- The developer does not operate a server for storing or relaying your files. Local files remain on your device unless you explicitly share them with another app, send them to a paired device, or use Google Drive.
-- Network communication is used for Google sign-in and Drive, paired devices on your local network, and external resources only when you explicitly allow them for an HTML document.
-- Google sign-in is handled by Google Play services. The app does not receive or store your Google password or persist Drive access tokens itself.
-- Passwords entered for protected PDFs, ZIP files, or 7z archives are held in memory while needed and are not saved to preferences or files. Opening a protected PDF creates an unprotected temporary copy in the app's private cache; it is removed when the PDF viewer closes. The original file is not modified.
+- No advertising, analytics, crash-reporting service, or third-party tracking SDKs are included.
+- The developer does not operate a server that stores or relays user files. Files remain on the device unless the user shares them with another app, transfers them to a paired device, or uses Google Drive.
+- Network connections are used for Google sign-in and Drive, paired devices on the local network, and online HTML resources only when explicitly enabled for a document.
+- Google sign-in is handled by Google Play services. The app does not receive or store the user's Google password or persist Drive access tokens itself.
+- Passwords entered for protected PDFs and archives are held in memory while needed and are not saved to preferences or files. Opening a protected PDF creates a temporary unprotected copy in the app's private cache; the original is not modified.
 - The Office and 3D viewers run locally and do not have general network access. The HTML viewer keeps online resources disabled unless the user opts in for that document.
-- Data exchanged between paired devices is encrypted and the devices authenticate each other's identities. The implementation uses a purpose-built protocol rather than TLS and **has not been independently security-audited**. Do not treat it as independently certified security software.
-- Diagnostics are stored locally. They are not automatically uploaded; the user chooses whether to copy or share a diagnostic report.
+- Paired devices authenticate each other and exchange data over an encrypted connection. The communication protocol is purpose-built rather than TLS and has not been independently security-audited.
+- Diagnostic information is stored locally and is not automatically uploaded.
 
-For full details, see [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md).
+See [Privacy Policy](PRIVACY_POLICY.md) for more information. The [Terms of Service](TERMS_OF_SERVICE.md) are also included in the repository.
 
 ## Known limitations
 
-- **Desktop support:** PC/desktop support is planned, but only the Android application is implemented at present.
-- **Device networking:** paired devices must be on the same Wi-Fi network or a shared phone hotspot. Cross-network access, Bluetooth, Wi-Fi Direct, Nearby Connections, SMB/NAS access, and a desktop client are not implemented.
-- **Device availability:** another device must be reachable while File Manager is open or while its availability/synchronisation service is enabled. Android battery-management settings may interrupt background work. After a device restarts, open the app again to resume availability and synchronisation.
-- **Security review:** the paired-device protocol is custom-built and has not received an independent audit.
-- **Android protected folders:** Android 11 and newer restrict access to other apps' `Android/data` and `Android/obb` directories, even with All files access. File Manager cannot bypass these system restrictions; it can direct the user to Android's Files app where supported.
-- **Office files:** older binary formats such as DOC, XLS, and PPT are not rendered in-app. Password-protected Microsoft Office files (DOCX/XLSX/PPTX encrypted with an Office password) are not supported. Spreadsheet formulas are not recalculated; a formula without a stored result may appear blank. Page breaks depend on the fonts and rendering environment on the device and may differ from Microsoft Office. Multi-column document sections are simplified, and very long documents may fall back to continuous reading layout if pagination exceeds its time budget.
-- **Archives:** ZIP, 7z, and CBZ are supported. Some 7z compression methods and multi-part archives are unsupported by the bundled archive library.
-- **3D models:** files larger than 120 MB are not opened by the in-app 3D viewer. WebGL support and performance depend on the Android WebView and device GPU; another application can be used when the viewer cannot open a model.
-- **Storage access:** Google Play restricts All files access. A Play Store release must meet Google's policy requirements or provide a limited-access build.
-- **Appearance:** only the dark theme is currently available.
+- **Desktop applications:** Windows, macOS, and Linux support is planned but not yet implemented.
+- **Device connectivity:** paired devices must share a local Wi-Fi network or phone hotspot. Cross-network access, Bluetooth, Wi-Fi Direct, Nearby Connections, and SMB/NAS access are not implemented.
+- **Device availability:** a paired device must be reachable while File Manager is open or its availability service is enabled. Android battery-management settings may affect background activity; reopen the app after a device restart.
+- **Android system restrictions:** Android restricts access to other apps' `Android/data` and `Android/obb` folders. File Manager cannot bypass these restrictions.
+- **Office files:** legacy DOC, XLS, and PPT formats are not rendered in-app. Password-protected Microsoft Office files are not supported. Spreadsheet formulas are not recalculated; a formula without a stored result may appear blank. Document pagination can vary with available fonts and device rendering performance.
+- **Archives:** some 7z compression methods and multi-part archives are unsupported.
+- **3D models:** the in-app viewer does not open files larger than 120 MB. WebGL availability and performance depend on the Android WebView and device GPU.
+- **Appearance:** the current interface provides a dark theme only.
 
-## Repository structure
+## Third-party software
 
-| Path | Purpose |
-|---|---|
-| `app/src/main/java/com/filemanager/app/fm/` | Home, Browse, Settings, Recently deleted, pairing, dialogs, shortcuts, widget, and transfer UI |
-| `app/src/main/java/com/filemanager/app/storage/` | Storage providers, file operations, categories, offline copies, listing and thumbnail caches |
-| `app/src/main/java/com/filemanager/app/device/` and `hub/` | Pairing, device trust, encrypted communication, LAN discovery, device hosting, and sync services |
-| `app/src/main/java/com/filemanager/app/commonstorage/` | Common Storage data model, conflict handling, and synchronisation engine |
-| `app/src/main/java/com/filemanager/app/drive/` | Google Drive API client, account integration, and storage provider |
-| `app/src/main/java/com/filemanager/app/pdf/`, `office/`, `archive/`, `zip/`, `text/`, `md/`, `html/`, `video/` | File viewer and format-specific rendering logic |
-| `app/src/main/assets/viewer3d/` and `tools/viewer3d/` | Bundled 3D viewer and its build sources |
-| `app/src/main/res/` | Android resources, theme, strings, icons, fonts, and in-app licence notices |
-| `app/src/test/` | JVM unit tests and test fixtures |
-| `docs/IMPLEMENTATION_PLAN.md` | Architecture, implementation decisions, and documented trade-offs |
-| `docs/DEVICE_CHECKLIST.md` | Manual device, layout, integration, and viewer test checklist |
-| `tools/` | Viewer, icon, and test-fixture build tools |
-
-## Verification status
-
-The documented build and test run completed successfully:
-
-- Debug APK build succeeded.
-- **1,053 JVM unit tests ran: 0 failures and 2 skipped.**
-- Android lint reported **0 errors** and 261 warnings.
-- PDF and ZIP password handling was tested using files generated by external tools. Office layouts and the 3D viewer were also checked in desktop Chromium.
-
-**Real-device verification is still required.** The app has not been run by the author on a physical Android phone or tablet, or in an Android emulator. The widget, launcher shortcuts, Android WebView rendering, WebGL on device GPUs, real Google sign-in, physical-device pairing and remote file changes, SD/USB hardware, playback controls, Android's Open with chooser, wallpaper flow, TalkBack, and release-build shrinking have not been verified on actual Android hardware. Run [`docs/DEVICE_CHECKLIST.md`](docs/DEVICE_CHECKLIST.md) before relying on or publishing a build.
-
-## Legal documents and third-party notices
-
-- [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md) explains local storage, Drive access, paired-device communication, and privacy choices.
-- [`TERMS_OF_SERVICE.md`](TERMS_OF_SERVICE.md) describes the terms for using the application.
-- Open-source attributions and licence notices are available in the app at **Settings → About → Open-source licences** and in `app/src/main/res/raw/notices.txt`.
-
-The Privacy Policy and Terms of Service contain placeholders for the developer's name, contact details, effective date, jurisdiction, and public URLs. Complete these details and publish the documents before public distribution or Google OAuth verification.
-
-### Third-party software
-
-The application includes or relies on the following third-party software. Consult the bundled notices for the complete licence texts and attribution requirements.
-
-| Component | Licence |
-|---|---|
-| AndroidX and Material Components | Apache-2.0 |
-| AndroidX Media3 | Apache-2.0 |
-| LibVLC for Android | LGPL-2.1-or-later |
-| Apache Commons Compress and related Commons libraries | Apache-2.0 |
-| XZ for Java | 0BSD / public domain |
-| ZXing | Apache-2.0 |
-| Google Play services | Google APIs terms |
-| Plus Jakarta Sans | SIL Open Font License 1.1 |
-| three.js, meshoptimizer decoder, and fflate | MIT |
-| Draco decoder | Apache-2.0 |
-| Kotlin standard library | Apache-2.0 |
+The application uses open-source libraries and platform services, including AndroidX, Material Components, AndroidX Media3, LibVLC, Apache Commons libraries, ZXing, three.js, Draco, and Plus Jakarta Sans. Full attributions and licence texts are available in the app under **Settings → About → Open-source licences** and in `app/src/main/res/raw/notices.txt`.
 
 LibVLC is developed by VideoLAN. File Manager is not affiliated with or endorsed by VideoLAN, Google, or other third-party providers.
-
-## Project licence
-
-No project-level `LICENSE` file is currently included. Choose and add a licence for the project's own source code before allowing others to reuse or redistribute it. Third-party components remain subject to their respective licences.
