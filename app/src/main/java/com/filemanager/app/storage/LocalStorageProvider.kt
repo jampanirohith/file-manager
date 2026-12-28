@@ -110,7 +110,7 @@ class LocalStorageProvider(
     }
 
     /** The app's own folder at the root of a volume (Common Storage, the recycle bin) is never shown as a user folder. */
-    private fun isInternal(parent: File, child: File) = child.name == INTERNAL_DIR && parent == rootFile
+    private fun isInternal(parent: File, child: File) = isInternalName(child.name) && parent == rootFile
 
     override fun info(): StorageInfo? = try { spaceOf(rootFile) } catch (_: Exception) { null }
 
@@ -279,7 +279,57 @@ class LocalStorageProvider(
     companion object {
         const val PARTIAL_SUFFIX = ".uvpartial"
         /** Hidden folder at the root of each volume that holds the app's own data (see TrashStore). */
-        const val INTERNAL_DIR = ".UniversalFiles"
+        const val INTERNAL_DIR = ".FileManager"
+
+        /** What versions up to 3.7 called that folder. Its contents are moved into [INTERNAL_DIR] the first time a volume is used. */
+        const val LEGACY_INTERNAL_DIR = ".UniversalFiles"
+
+        /** True for either name of the app's own folder: neither is ever shown as a user folder. */
+        fun isInternalName(name: String) = name == INTERNAL_DIR || name == LEGACY_INTERNAL_DIR
+
+        private val migrated = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+        /** The app's own folder on the volume at [root], after moving anything an older version left in the old one. */
+        fun internalDir(root: File): File {
+            val key = try { root.canonicalPath } catch (_: Exception) { root.absolutePath }
+            if (migrated.add(key)) migrateInternalDir(root)
+            return File(root, INTERNAL_DIR)
+        }
+
+        /**
+         * Moves what [LEGACY_INTERNAL_DIR] holds (the recycle bin, Common Storage) into [INTERNAL_DIR]. A plain rename when the new
+         * folder does not exist yet, otherwise item by item without replacing anything. Never throws; whatever cannot be moved stays
+         * in the old folder, which remains hidden and protected like the new one. Returns true when the old folder is gone afterwards.
+         */
+        fun migrateInternalDir(root: File): Boolean {
+            val old = File(root, LEGACY_INTERNAL_DIR)
+            val new = File(root, INTERNAL_DIR)
+            try {
+                if (!old.isDirectory) return true
+                if (!new.exists() && old.renameTo(new)) return true
+                if (!new.isDirectory && !new.mkdirs()) return false
+                mergeInto(old, new, 0)
+                if (old.listFiles().isNullOrEmpty()) old.delete()
+            } catch (_: Exception) {
+                // Keep going with what is there; the next start tries again.
+            }
+            return !old.exists()
+        }
+
+        /** Moves what is in [from] into [to] without replacing anything: a folder present on both sides is merged, a file present on both stays put. */
+        private fun mergeInto(from: File, to: File, depth: Int) {
+            if (depth > 12) return
+            for (child in from.listFiles().orEmpty()) {
+                val target = File(to, child.name)
+                when {
+                    !target.exists() -> child.renameTo(target)
+                    child.isDirectory && target.isDirectory -> {
+                        mergeInto(child, target, depth + 1)
+                        if (child.listFiles().isNullOrEmpty()) child.delete()
+                    }
+                }
+            }
+        }
         fun isPartial(name: String) = name.endsWith(PARTIAL_SUFFIX)
 
         /** A file or folder name that is safe on every volume: no separators, no control characters, not "." or "..", 255 bytes at most. */

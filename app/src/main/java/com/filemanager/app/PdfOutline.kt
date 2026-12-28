@@ -1,5 +1,7 @@
 package com.filemanager.app
 
+import com.filemanager.app.pdf.PdfDestination
+import com.filemanager.app.pdf.PdfDestinationMath
 import com.filemanager.app.pdf.PdfSecurity
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -49,8 +51,11 @@ class ChannelPdfSource(private val channel: FileChannel) : PdfByteSource {
     }
 }
 
-/** [pageIndex] is zero-based, or -1 when the entry has no destination that could be resolved. */
-data class PdfOutlineEntry(val title: String, val pageIndex: Int, val depth: Int)
+/**
+ * [pageIndex] is zero-based, or -1 when the entry has no destination that could be resolved. [yFraction] is how far down that page
+ * the entry points (0 = the top), when the file says so.
+ */
+data class PdfOutlineEntry(val title: String, val pageIndex: Int, val depth: Int, val yFraction: Float = 0f)
 
 data class PdfDocumentInfo(val version: String?, val title: String?, val author: String?, val pageCount: Int)
 
@@ -261,22 +266,53 @@ internal class PdfReaderImpl(private val src: PdfByteSource) {
                 val action = asDict(resolve(item["A"]))
                 if (action != null && (resolve(action["S"]) as? PName)?.value == "GoTo") action["D"] else null
             }
-            out.add(PdfOutlineEntry(title, pageOf(destination), depth))
+            val target = destinationOf(destination)
+            out.add(PdfOutlineEntry(title, target?.page ?: -1, depth, target?.let { fractionOf(it) } ?: 0f))
             val child = item["First"]
             if (child != null && depth < MAX_OUTLINE_DEPTH) walkOutline(child, depth + 1, out, visited)
             current = item["Next"]
         }
     }
 
-    internal fun pageOf(rawDestination: Any?): Int {
+    internal fun pageOf(rawDestination: Any?): Int = destinationOf(rawDestination)?.page ?: -1
+
+    /**
+     * Resolves a destination (an array, a name, or a dictionary holding one) to its page and, for the kinds that carry a position
+     * (XYZ, FitH, FitBH, FitR), the point on that page. Null when the page cannot be found.
+     */
+    internal fun destinationOf(rawDestination: Any?): PdfDestination? {
         var destination = resolve(rawDestination)
         if (destination is PName || destination is PString) {
             destination = lookupNamedDestination(destination)
         }
         if (destination is Map<*, *>) destination = resolve(destination["D"])
-        val array = destination as? List<*> ?: return -1
-        val target = array.firstOrNull() as? PRef ?: return -1
-        return pageIndexOf(target.num)
+        val array = destination as? List<*> ?: return null
+        val target = array.firstOrNull() as? PRef ?: return null
+        val page = pageIndexOf(target.num)
+        if (page < 0) return null
+        fun number(i: Int): Double? = (resolve(array.getOrNull(i)) as? Number)?.toDouble()?.takeIf { it.isFinite() }
+        return when ((resolve(array.getOrNull(1)) as? PName)?.value) {
+            "XYZ" -> PdfDestination(page, number(2), number(3))
+            "FitH", "FitBH" -> PdfDestination(page, null, number(2))
+            "FitR" -> PdfDestination(page, number(2), number(5))
+            else -> PdfDestination(page, null, null)
+        }
+    }
+
+    private val geometry: List<PageNode> by lazy { try { pageNodes() } catch (_: Exception) { emptyList() } }
+
+    /** How far down its page [destination] points, 0 when the file gives no height or the page's box is unknown. */
+    internal fun fractionOf(destination: PdfDestination): Float {
+        if (destination.top == null) return 0f
+        val node = geometry.getOrNull(destination.page) ?: return 0f
+        val box = node.cropBox?.let { crop -> node.mediaBox?.let { intersectBoxes(crop, it) } ?: crop }
+            ?: node.mediaBox ?: return 0f
+        return PdfDestinationMath.scrollFraction(destination, box, node.rotate)
+    }
+
+    private fun intersectBoxes(a: DoubleArray, b: DoubleArray): DoubleArray? {
+        val r = doubleArrayOf(maxOf(a[0], b[0]), maxOf(a[1], b[1]), minOf(a[2], b[2]), minOf(a[3], b[3]))
+        return if (r[2] > r[0] && r[3] > r[1]) r else null
     }
 
     private fun keyOf(value: Any?): String? = when (value) {

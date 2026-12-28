@@ -27,7 +27,8 @@ class TrashEntry(
 /**
  * The "Recently deleted" bin of one volume: deleted items are moved (an instant rename on the same volume) into a hidden folder at the
  * volume's root and removed for good after [retentionDays] days. Nothing outside the volume root is ever touched.
- * Layout: `<root>/.UniversalFiles/Trash/<id>/item/<name>` plus `<root>/.UniversalFiles/Trash/<id>/meta.properties`.
+ * Layout: `<root>/.FileManager/Trash/<id>/item/<name>` plus `<root>/.FileManager/Trash/<id>/meta.properties`. Older versions used
+ * `.UniversalFiles`; what it holds is moved over by [LocalStorageProvider.internalDir].
  */
 class TrashStore(
     volumeRoot: File,
@@ -35,7 +36,8 @@ class TrashStore(
     val retentionDays: Int = 30
 ) {
     private val root: File = volumeRoot.canonicalFile
-    private val bin = File(File(root, LocalStorageProvider.INTERNAL_DIR), "Trash")
+    private val internalRoot = LocalStorageProvider.internalDir(root)
+    private val bin = File(internalRoot, "Trash")
 
     private fun ensureBin() {
         if (!bin.isDirectory && !bin.mkdirs() && !bin.isDirectory) throw StorageException(StorageException.Kind.IO, "Can't create the recycle bin")
@@ -51,10 +53,13 @@ class TrashStore(
     fun trash(file: File): TrashEntry {
         val source = try { file.canonicalFile } catch (e: IOException) { throw StorageException(StorageException.Kind.IO, "Bad path", e) }
         if (!isInsideRoot(source)) throw StorageException(StorageException.Kind.DENIED, "Outside this location")
-        val internal = File(root, LocalStorageProvider.INTERNAL_DIR).toPath()
-        val common = File(File(root, LocalStorageProvider.INTERNAL_DIR), COMMON_DIR).toPath()
-        // The app's own folders are not the user's to delete, except what is inside Common Storage (those are the user's files).
-        if (source.toPath().startsWith(internal) && !(source.toPath().startsWith(common) && source.toPath() != common)) throw StorageException(StorageException.Kind.INVALID, "That folder belongs to the app")
+        // The app's own folders (the current one and the one older versions used) are not the user's to delete, except what is inside
+        // Common Storage (those are the user's files).
+        for (name in listOf(LocalStorageProvider.INTERNAL_DIR, LocalStorageProvider.LEGACY_INTERNAL_DIR)) {
+            val internal = File(root, name).toPath()
+            val common = File(File(root, name), COMMON_DIR).toPath()
+            if (source.toPath().startsWith(internal) && !(source.toPath().startsWith(common) && source.toPath() != common)) throw StorageException(StorageException.Kind.INVALID, "That folder belongs to the app")
+        }
         if (!source.exists()) throw StorageException(StorageException.Kind.NOT_FOUND, "Not found")
         ensureBin()
         val id = UUID.randomUUID().toString().replace("-", "")

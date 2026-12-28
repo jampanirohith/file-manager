@@ -194,4 +194,113 @@ object VideoLogic {
         val ratio = (width * sar / height).coerceIn(1.0 / 2.39, 2.39)
         return Math.round(ratio * 10_000).toInt() to 10_000
     }
+
+    /** The speed while a finger is held on the picture, like VLC and the streaming players: twice normal, until the finger lifts. */
+    const val HOLD_SPEED = 2f
+
+    /** The speed to use while holding: twice normal, but never slower than what is already chosen. */
+    fun holdSpeed(current: Float): Float = maxOf(current, HOLD_SPEED)
+
+    /**
+     * Volume that goes past 100% like VLC. One "level" from 0 to 2: up to 1 it is the phone's own media volume (0 to maximum) with the
+     * player at 100%; above 1 the phone stays at maximum and the player amplifies, up to 200%. Amplifying can distort loud sound and is
+     * hard on ears, so the screen shows the percentage and the bar changes colour.
+     */
+    object VolumeBoost {
+        const val MAX_LEVEL = 2f
+        const val MAX_PERCENT = 200
+
+        /** What to set for [level]: the phone's media volume as a fraction of its maximum, and the player's volume in percent. */
+        class Split(val system: Float, val percent: Int)
+
+        fun split(level: Float): Split {
+            val l = level.coerceIn(0f, MAX_LEVEL)
+            return if (l <= 1f) Split(l, 100) else Split(1f, Math.round(l * 100f).coerceIn(100, MAX_PERCENT))
+        }
+
+        /** The level that the phone's volume ([system], 0 to 1) and the player's [percent] stand for. */
+        fun level(system: Float, percent: Int): Float =
+            if (system >= 0.999f && percent > 100) (percent / 100f).coerceAtMost(MAX_LEVEL) else system.coerceIn(0f, 1f)
+
+        fun percent(level: Float): Int = Math.round(level.coerceIn(0f, MAX_LEVEL) * 100f)
+
+        /**
+         * Moves [level] by a vertical drag of [fraction] of the screen height (up is positive). Below 100% the drag is as quick as the
+         * old volume swipe; above 100% it is half as quick, so loud amplification is never reached by a careless flick.
+         */
+        fun drag(level: Float, fraction: Float): Float {
+            var l = level.coerceIn(0f, MAX_LEVEL)
+            var remaining = fraction * DRAG_GAIN
+            if (remaining >= 0f) {
+                if (l < 1f) {
+                    val room = 1f - l
+                    if (remaining <= room) return l + remaining
+                    l = 1f; remaining -= room
+                }
+                return (l + remaining * ABOVE_FULL_SLOWDOWN).coerceAtMost(MAX_LEVEL)
+            }
+            if (l > 1f) {
+                val need = -remaining * ABOVE_FULL_SLOWDOWN
+                val room = l - 1f
+                if (need <= room) return l - need
+                l = 1f; remaining += room / ABOVE_FULL_SLOWDOWN
+            }
+            return (l + remaining).coerceAtLeast(0f)
+        }
+
+        private const val DRAG_GAIN = 1.4f
+        private const val ABOVE_FULL_SLOWDOWN = 0.5f
+    }
+
+    /**
+     * A-B repeat: the part of a video between two marked points plays over and over. Mark A, then B; B must be a little after A (so a
+     * double tap cannot make a loop too short to hear). [jumpTarget] says where to go once playback reaches B.
+     */
+    class AbLoop(private val minSpanMs: Long = 500L) {
+        enum class State { OFF, A_SET, ACTIVE }
+
+        var a = -1L; private set
+        var b = -1L; private set
+
+        val state: State get() = when { a < 0 -> State.OFF; b < 0 -> State.A_SET; else -> State.ACTIVE }
+
+        /** Marks the start. A loop that was running is dropped, since its end no longer matches. */
+        fun setA(positionMs: Long) { a = positionMs.coerceAtLeast(0); b = -1 }
+
+        /** Marks the end and starts the loop; false (nothing changes) when A is not marked or B is not at least [minSpanMs] after it. */
+        fun setB(positionMs: Long): Boolean {
+            if (a < 0 || positionMs < a + minSpanMs) return false
+            b = positionMs
+            return true
+        }
+
+        fun clear() { a = -1; b = -1; lastJumpAt = Long.MIN_VALUE }
+
+        private var lastJumpAt = Long.MIN_VALUE
+
+        /**
+         * Where playback should jump to now that it is at [positionMs] (at time [nowMs]), or -1 to carry on. After a jump the player
+         * may still report a position past B for a moment; [JUMP_COOLDOWN_MS] stops that from causing a second jump.
+         */
+        fun jumpTarget(positionMs: Long, nowMs: Long): Long {
+            if (state != State.ACTIVE || positionMs < b) return -1L
+            if (lastJumpAt != Long.MIN_VALUE && nowMs - lastJumpAt < JUMP_COOLDOWN_MS) return -1L
+            lastJumpAt = nowMs
+            return a
+        }
+
+        /** Latest point B may be marked at, so the loop jumps back before the video itself ends. */
+        fun latestB(durationMs: Long): Long = if (durationMs > 0) (durationMs - END_MARGIN_MS).coerceAtLeast(0) else Long.MAX_VALUE
+
+        companion object {
+            const val JUMP_COOLDOWN_MS = 600L
+            const val END_MARGIN_MS = 400L
+        }
+
+        fun summary(): String = when (state) {
+            State.OFF -> "Off"
+            State.A_SET -> "A at ${formatTime(a)}, now mark B"
+            State.ACTIVE -> "${formatTime(a)} to ${formatTime(b)}"
+        }
+    }
 }

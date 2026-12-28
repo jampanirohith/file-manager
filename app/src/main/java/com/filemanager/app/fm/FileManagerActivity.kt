@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.filemanager.app.ApkInstaller
 import com.filemanager.app.R
 import com.filemanager.app.hub.HostService
 import com.filemanager.app.UvPalette
@@ -57,6 +58,8 @@ class FileManagerActivity : AppCompatActivity() {
     private val runtimePermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { onAccessMaybeChanged() }
 
     private lateinit var extra: ExtraCards
+    /** Unlocking, setting up and recovering the private vault (created here because it registers for a result before the screen starts). */
+    private val vaultGate = VaultGate(this)
     private var afterNetwork: (() -> Unit)? = null
     private val networkPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         services.applyVisibility()
@@ -75,6 +78,7 @@ class FileManagerActivity : AppCompatActivity() {
      * a moment before the storage went away) Browse used to appear with whatever it showed last, which looked like "another storage opened".
      */
     private fun go(storageId: String) {
+        if (storageId == com.filemanager.app.vault.VaultProvider.ID && !services.vault.isUnlocked) { vaultGate.open { go(storageId) }; return }
         if (services.registry.get(storageId) == null) { Toast.makeText(this, "That storage isn't available right now", Toast.LENGTH_SHORT).show(); return }
         showBrowse()               // first: Browse hides or shows its bottom bar for the place that is opened next
         browse.openFolder(storageId)
@@ -84,6 +88,10 @@ class FileManagerActivity : AppCompatActivity() {
         override fun addDevice() = withNetwork { startActivity(Intent(this@FileManagerActivity, PairActivity::class.java)) }
         override fun addDrive() { startActivity(Intent(this@FileManagerActivity, DriveSignInActivity::class.java)) }
         override fun openLocation(storageId: String) { if (storageId.startsWith("dev:")) withNetwork { go(storageId) } else go(storageId) }
+        override fun lockVault() {
+            services.vault.lock(); vaultGate.applySecureFlag(); if (tab == Tab.HOME) home.rerenderCards()
+            Toast.makeText(this@FileManagerActivity, "Private vault locked", Toast.LENGTH_SHORT).show()
+        }
         override fun setupCommon() {
             FmDialogs.confirm(
                 this@FileManagerActivity, "Set up Common Storage",
@@ -130,6 +138,8 @@ class FileManagerActivity : AppCompatActivity() {
             override fun openSearch() { showBrowse(); browse.openStorages(); browse.startSearch() }
             override fun openSettings() { startActivity(Intent(this@FileManagerActivity, SettingsActivity::class.java)) }
             override fun openTrash() { startActivity(Intent(this@FileManagerActivity, TrashActivity::class.java)) }
+            override fun openPlaylists() { startActivity(Intent(this@FileManagerActivity, com.filemanager.app.playlist.PlaylistsActivity::class.java)) }
+            override fun openAnalyzer() { startActivity(Intent(this@FileManagerActivity, com.filemanager.app.analyzer.StorageAnalyzerActivity::class.java)) }
             override fun requestAccess() { this@FileManagerActivity.requestAccess() }
             override fun addStorage() { AddStorageDialog.show(this@FileManagerActivity, services, extraActions) }
         })
@@ -141,9 +151,10 @@ class FileManagerActivity : AppCompatActivity() {
             override fun requestAccess() { this@FileManagerActivity.requestAccess() }
             override fun openSettings() { startActivity(Intent(this@FileManagerActivity, SettingsActivity::class.java)) }
             override fun addStorage() { AddStorageDialog.show(this@FileManagerActivity, services, extraActions) }
+            override fun unlockVault(then: () -> Unit) { vaultGate.open(then) }
         })
 
-        browse.extraSelectionActions = { items, chainIds -> SelectionActions.build(this, services, items, { browse.clearSelection() }, chainIds) }
+        browse.extraSelectionActions = { items, chainIds -> SelectionActions.build(this, services, items, { browse.clearSelection() }, chainIds, vaultGate) }
 
         body = FrameLayout(this).apply {
             addView(home.view, FrameLayout.LayoutParams(-1, -1))
@@ -219,18 +230,39 @@ class FileManagerActivity : AppCompatActivity() {
             if (!pin.storageId.startsWith("vol:") && pin.storageId != VolumeCatalog.PHONE_ID) runCatching { services.ensureHub() }
             val provider = services.registry.get(pin.storageId)
             val local = provider?.localFile(pin.itemId)
+            val remoteFile = pin.kind == PinKind.FILE && provider != null && local == null &&
+                (provider.kind == com.filemanager.app.storage.LocationKind.DRIVE || provider.kind == com.filemanager.app.storage.LocationKind.DEVICE)
+            // A file kept offline opens from this phone with no connection at all; otherwise its details are asked from Drive or the other phone.
+            val offlineCopy = if (remoteFile) services.offline.fileFor(pin.storageId, pin.itemId) else null
+            var remoteItem: com.filemanager.app.storage.StorageItem? = null
+            var remoteProblem: String? = null
+            if (remoteFile && offlineCopy == null) {
+                try { remoteItem = provider!!.getItem(pin.itemId) }
+                catch (e: com.filemanager.app.storage.StorageException) {
+                    remoteProblem = if (e.kind == com.filemanager.app.storage.StorageException.Kind.OFFLINE) "Connect to ${provider!!.label} to open \"${pin.name}\"" else (e.message ?: "Couldn't open \"${pin.name}\"")
+                }
+            }
             val gone = when {
                 provider == null -> true
+                remoteFile -> offlineCopy == null && remoteItem == null && remoteProblem == null
                 pin.kind == PinKind.FILE -> local == null || !local.isFile
                 pin.kind == PinKind.FOLDER && provider.kind.let { it == com.filemanager.app.storage.LocationKind.PHONE || it == com.filemanager.app.storage.LocationKind.REMOVABLE } ->
                     !java.io.File(pin.itemId).isDirectory
                 else -> false
             }
+            val fetched = remoteItem
+            val problem = remoteProblem
             services.main.post {
                 if (isFinishing || isDestroyed) return@post
                 when {
                     gone && provider == null -> Toast.makeText(this, "${pin.name.ifBlank { "That storage" }} isn't available right now", Toast.LENGTH_LONG).show()
+                    problem != null -> Toast.makeText(this, problem, Toast.LENGTH_LONG).show()
                     gone -> Toast.makeText(this, "\"${pin.name}\" isn't there any more", Toast.LENGTH_LONG).show()
+                    offlineCopy != null -> ViewerOpenCoordinator.openLocal(this, listOf(offlineCopy), 0, { Toast.makeText(this, it, Toast.LENGTH_SHORT).show() }, services.settings.openWithSystemChoice)
+                    fetched != null -> {
+                        val open = { showBrowse(); browse.openPinned(fetched); Unit }
+                        if (pin.storageId.startsWith("dev:")) withNetwork(open) else open()
+                    }
                     pin.kind == PinKind.STORAGE -> extraActions.openLocation(pin.storageId)
                     pin.kind == PinKind.FOLDER -> {
                         val open = { showBrowse(); browse.openFolder(pin.storageId, pin.itemId); Unit }
@@ -414,12 +446,19 @@ class FileManagerActivity : AppCompatActivity() {
         services.inBackground { services.ensureHub().start() }   // picks up all-files access that was just allowed (Common Storage needs it)
         extra.refresh()
         if (tab == Tab.HOME) home.refresh()
+        // The vault locks itself after the app was left for a while: if it was open on screen, go back to Home; screenshots are allowed again.
+        if (!services.vault.isUnlocked && browse.showingStorage() == com.filemanager.app.vault.VaultProvider.ID) {
+            showHome(); Toast.makeText(this, "Private vault locked", Toast.LENGTH_SHORT).show()
+        }
+        vaultGate.applySecureFlag()
+        // Back from the "Install unknown apps" switch: the install that was waiting for it continues.
+        ApkInstaller.resumePending(this) { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
     }
 
     override fun onStop() { services.removeVolumeListener(volumeListener); stopWatchingShareRequests(); browse.onStop(); services.screenVisible(false); super.onStop() }
 
     override fun onDestroy() {
-        extra.detach(); home.onDestroy(); browse.onDestroy()
+        vaultGate.dismiss(); extra.detach(); home.onDestroy(); browse.onDestroy()
         super.onDestroy()
     }
 

@@ -139,7 +139,7 @@ fun interface ThumbMaker { fun make(file: java.io.File, maxPx: Int): ByteArray? 
 /** Exposes a [StorageProvider] (the phone's internal storage) read-only. Its item ids must be `rootId` plus the relative path. */
 class ProviderHostFiles(
     private val provider: StorageProvider,
-    private val hiddenTop: Set<String> = setOf(".UniversalFiles"),
+    private val hiddenTop: Set<String> = setOf(".FileManager", ".UniversalFiles"),
     private val thumbs: ThumbMaker? = null,
     private val trash: HostTrash? = null
 ) : HostFiles {

@@ -55,6 +55,7 @@ class RemoteDeviceProvider(
     override val label: String = device.name
     override val kind = LocationKind.DEVICE
     override val rootId: String = ""
+    override val resumable: Boolean get() = true
 
     /** What the other device said last about changes. Read-only until it says otherwise. */
     @Volatile var changeState: ChangeState = initialChange

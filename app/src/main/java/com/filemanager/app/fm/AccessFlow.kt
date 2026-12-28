@@ -26,11 +26,7 @@ object AccessFlow {
             onDecided()
             return
         }
-        val message = buildString {
-            append("To show, open, copy, move, rename and delete the files in your folders, File Manager needs \"All files access\". ")
-            append("It is used only for the things you do in this app, and your files are never uploaded anywhere unless you add a cloud account or a paired phone yourself.\n\n")
-            append("Without it you can still see your photos, videos and audio, and open files that other apps send here.")
-        }
+        val message = "File Manager needs \"All files access\" to show and manage the files in your folders.\n\nWithout it you still see photos, videos and audio, and files other apps send here."
         val builder = AlertDialog.Builder(activity)
             .setTitle("Allow access to all files")
             .setMessage(message)

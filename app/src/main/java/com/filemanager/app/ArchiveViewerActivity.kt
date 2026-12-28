@@ -141,7 +141,7 @@ abstract class ArchiveViewerActivity : AppCompatActivity() {
             onSaveToDownloads = { ViewerUtils.saveToDownloads(this, uri, fileName) },
             menu = listOf(
                 MenuAction("select", "Select items", R.drawable.ic_check) { beginSelection(null) },
-                MenuAction("extract_all", "Extract all", R.drawable.ic_extract, subtitle = "Choose a folder") { askForFolder(null) }
+                MenuAction("extract_all", "Extract all", R.drawable.ic_extract) { askForFolder(null) }
             ),
             subtitle = ViewerUtils.subtitleFor(this, uri, fileName),
             actions = listOf(ToolbarAction("Sort", R.drawable.ic_sort) { chooseSort() })

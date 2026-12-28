@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="universal_viewer_cache" path="." />
+    <!-- Files saved offline from Google Drive and other devices (3.6 and newer) live in the app's private files folder. Without this entry
+         Android refused to make an address for them, and a saved file could not be opened afterwards. -->
+    <files-path name="offline_copies" path="offline/files/" />
+    <files-path name="drive_offline_legacy" path="drive-offline/" />
+    <!-- Decrypted copies of private-vault files, made only while the vault is open and removed when it locks. -->
+    <cache-path name="vault_open" path="vault-open/" />
     <!-- Android 9 only: files this app wrote to Downloads (Android 10+ uses MediaStore URIs). -->
     <external-path name="downloads" path="Download/" />
     <!-- Files the file manager opens or shares straight from shared storage and from SD / USB volumes (all of them live under /storage). -->

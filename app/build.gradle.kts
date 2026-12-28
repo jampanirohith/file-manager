@@ -12,8 +12,8 @@ android {
         applicationId = "com.filemanager.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 19
-        versionName = "3.7"
+        versionCode = 20
+        versionName = "3.8"
 
         // LibVLC ships native libraries for every ABI; keep the ones real devices use to hold the APK size down.
         ndk {

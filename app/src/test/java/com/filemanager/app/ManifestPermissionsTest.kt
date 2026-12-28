@@ -37,7 +37,13 @@ class ManifestPermissionsTest {
                 "ACCESS_LOCAL_NETWORK",              // Android 17+: runtime permission to reach and listen for paired devices on the Wi-Fi
                 "CHANGE_WIFI_MULTICAST_STATE",       // mDNS discovery of paired devices
                 "FOREGROUND_SERVICE_CONNECTED_DEVICE", // "Make this device available"
-                "SET_WALLPAPER"                      // "Set as wallpaper" in the picture viewer (a normal permission: granted at install, never asked)
+                "SET_WALLPAPER",                     // "Set as wallpaper" in the picture viewer (a normal permission: granted at install, never asked)
+                "WAKE_LOCK",                         // 3.8: a CPU and Wi-Fi lock held only while a copy runs, so a drop to sleep does not cancel it
+                "REQUEST_INSTALL_PACKAGES",          // 3.8: lets File Manager be switched on under "Install unknown apps" and hand an APK to Android's installer
+                "USE_BIOMETRIC",                     // 3.8: the private vault unlocks with the phone's fingerprint, face or screen lock
+                "QUERY_ALL_PACKAGES",                // 3.8: the storage analyzer lists installed apps (including system apps) to show their size
+                "PACKAGE_USAGE_STATS",               // 3.8: app, data and cache sizes; a special access the person switches on in Android's settings
+                "REQUEST_DELETE_PACKAGES"            // 3.8: lets the analyzer hand an app to Android's own uninstall screen
             ),
             declared
         )

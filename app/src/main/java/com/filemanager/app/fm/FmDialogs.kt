@@ -41,7 +41,7 @@ object FmDialogs {
             backgroundTintList = ColorStateList.valueOf(p.accent)
             highlightColor = p.selection
         }
-        val error = TextView(activity).apply { textSize = 13f; setTextColor(0xFFFF8A80.toInt()); visibility = View.GONE }
+        val error = TextView(activity).apply { textSize = 13f; setTextColor(p.error); visibility = View.GONE }
         val column = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(activity, 24), dp(activity, 8), dp(activity, 24), 0)

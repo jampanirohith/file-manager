@@ -275,10 +275,31 @@ class ImageViewerActivity : AppCompatActivity() {
     private fun viewerMenu(): List<MenuAction> {
         val out = ArrayList<MenuAction>()
         if (zoomView != null) out += MenuAction("rotate", "Rotate", R.drawable.ic_rotate) { rotate() }
-        // Not for a vector picture (SVG): it has no pixels to set, only a web view.
-        if (zoomView != null) out += MenuAction("wallpaper", "Set as wallpaper", R.drawable.ic_wallpaper) { chooseWallpaper() }
         if (items.size < 2) out += MenuAction("browse_folder", "Browse folder", R.drawable.ic_folder_open) { browseFolder() }
+        // The less common actions are one tap further, under More. Not for a vector picture (SVG): it has no pixels to read or to set.
+        if (zoomView != null) out += MenuAction("more", "More…", R.drawable.ic_more) { showMore() }
         return out
+    }
+
+    /** More: scanning the picture for a QR code or barcode, and setting it as the wallpaper. */
+    private fun showMore() {
+        ViewerUi.showOptionsDialog(
+            this, "More",
+            listOf(
+                ViewerUi.OptionRow("Scan QR code or barcode", null, R.drawable.ic_qr) { scanCodes() },
+                ViewerUi.OptionRow("Set as wallpaper", null, R.drawable.ic_wallpaper) { chooseWallpaper() }
+            )
+        )
+    }
+
+    private fun scanCodes() {
+        val picture = current
+        Toast.makeText(this, "Looking for codes…", Toast.LENGTH_SHORT).show()
+        Thread({
+            val pixels = com.filemanager.app.scan.PictureDecoder.read(applicationContext, picture)
+            val hits = pixels?.let { com.filemanager.app.scan.BarcodeScan.find(it.pixels, it.width, it.height) }
+            runOnUiThread { if (!isFinishing) com.filemanager.app.scan.ScanDialog.show(this, hits) }
+        }, "uv-scan").start()
     }
 
     /** Asks where the picture goes, then sets it (or opens the phone's own wallpaper screen to crop it first). */
@@ -666,6 +687,8 @@ class ImageViewerActivity : AppCompatActivity() {
             contentDescription = "Image"
         }
         zoomView = imageView
+        // Two fingers twisting turn the picture freely; near a quarter turn it snaps straight, and double-tap straightens it.
+        imageView.rotateWithFingers = true
         installZoomActions(imageView)
         imageView.onSingleTap = { toggleBar() }
         imageView.pagingEnabled = items.size > 1

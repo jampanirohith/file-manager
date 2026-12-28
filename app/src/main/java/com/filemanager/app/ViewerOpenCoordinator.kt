@@ -35,8 +35,13 @@ object ViewerOpenCoordinator {
     }
 
     /** A content URI other apps and our viewers can read for a file on this phone. */
-    fun uriFor(context: Context, file: File): Uri =
+    fun uriFor(context: Context, file: File): Uri = try {
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    } catch (e: IllegalArgumentException) {
+        // A file in a folder that file_paths.xml does not list: share a copy from the cache instead of failing to open it.
+        Log.w(TAG, "No address for a file outside the shared folders; sharing a copy")
+        ShareCache.uriForLocalFile(context, file)
+    }
 
     /**
      * The [files] a viewer may step through when [start] is opened: for a picture or a video, the neighbours of the same kind in listing
@@ -81,6 +86,8 @@ object ViewerOpenCoordinator {
         Thread({
             try {
                 val chosen = files[start]
+                // An app package goes to the phone's installer (with the "install unknown apps" switch asked for when it is still off), never to a viewer.
+                if (ApkInstaller.isApk(chosen.name)) { ApkInstaller.open(activity, chosen, onFailure); return@Thread }
                 val first = route(activity, uriFor(activity, chosen), null)
                 val (group, at) = collectionFor(files, start, first.type)
                 val intent = if (group.size > 1) {

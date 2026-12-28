@@ -1,13 +1,7 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
--->
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nothing of the private vault is backed up: its key lives in the phone's secure hardware and cannot be restored on another phone, so a
+     copy of the encrypted files would be unreadable (and it should not leave the phone anyway). Backup is also switched off in the manifest. -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="file" path="vault/" />
+    <exclude domain="file" path="offline/" />
 </full-backup-content>

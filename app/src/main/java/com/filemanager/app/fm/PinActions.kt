@@ -52,13 +52,18 @@ object PinActions {
 
     fun storagePin(storageId: String, label: String) = Pin(PinKind.STORAGE, storageId, "", label)
 
-    /** The pin for [item], or null when it can't be one (a file that is only a listing from another device). */
+    /**
+     * The pin for [item]; null only when it can't be one (the storage is not there). A file of Google Drive or of a paired phone can be pinned
+     * too: opening the shortcut uses the offline copy when there is one and otherwise fetches the file first.
+     */
     fun pinFor(services: AppServices, item: StorageItem): Pin? {
         val provider = services.registry.get(item.storageId) ?: return null
         return when {
             item.isDirectory && item.itemId == provider.rootId -> storagePin(provider.id, provider.label)
             item.isDirectory -> Pin(PinKind.FOLDER, item.storageId, item.itemId, item.name)
             provider.localFile(item.itemId) != null -> Pin(PinKind.FILE, item.storageId, item.itemId, item.name)
+            provider.kind == com.filemanager.app.storage.LocationKind.DRIVE || provider.kind == com.filemanager.app.storage.LocationKind.DEVICE ->
+                Pin(PinKind.FILE, item.storageId, item.itemId, item.name)
             else -> null
         }
     }
@@ -136,12 +141,12 @@ object PinActions {
         val store = PinStores.quickAccess(activity)
         val pins = store.all()
         if (pins.isEmpty()) {
-            FmDialogs.notice(activity, "Quick access", "Nothing is in the widget yet. In Browse, select a file or folder, open More and choose Add to widget. A long press on a storage works too.")
+            FmDialogs.notice(activity, "Quick access", "Nothing here yet. Select a file or folder, then More, Add to widget.")
             return
         }
         val rows = pins.map { pin ->
             ViewerUi.OptionRow(pin.name.ifBlank { PinText.kindLabel(pin.kind) }, PinText.subtitle(pin, PinText.where(pin.storageId)), iconFor(pin)) {
-                FmDialogs.confirm(activity, "Remove from Quick access?", "\"${pin.name}\" is taken out of the widget. The file or folder itself is not touched.", "Remove") {
+                FmDialogs.confirm(activity, "Remove from Quick access?", "\"${pin.name}\" is taken out of the widget.", "Remove") {
                     store.remove(pin.key); QuickAccessWidget.refresh(activity)
                     Toast.makeText(activity, "Removed", Toast.LENGTH_SHORT).show()
                 }
@@ -183,8 +188,8 @@ object PinActions {
         val pin = storagePin(storageId, label)
         val rows = ArrayList<ViewerUi.OptionRow>()
         rows += ViewerUi.OptionRow("Open", null, R.drawable.ic_folder_open) { open() }
-        rows += ViewerUi.OptionRow("Add to home screen", "A shortcut to $label", R.drawable.ic_pin_home) { addToHomeScreen(activity, pin) }
-        rows += ViewerUi.OptionRow("Add to widget", "Shows in the Quick access widget", R.drawable.ic_widgets) { addToWidget(activity, listOf(pin)) }
+        rows += ViewerUi.OptionRow("Add to home screen", null, R.drawable.ic_pin_home) { addToHomeScreen(activity, pin) }
+        rows += ViewerUi.OptionRow("Add to widget", null, R.drawable.ic_widgets) { addToWidget(activity, listOf(pin)) }
         rows += extra
         ViewerUi.showOptionsDialog(activity, label, rows)
     }

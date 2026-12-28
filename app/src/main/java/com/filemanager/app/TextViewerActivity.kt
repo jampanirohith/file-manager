@@ -168,7 +168,7 @@ class TextViewerActivity : AppCompatActivity() {
         if (loaded && textView is CodeTextView) {
             out += MenuAction("wrap", "Wrap text", R.drawable.ic_wrap, subtitle = if (wordWrap) "On" else "Off") { toggleWrap() }
         }
-        if (SharedTextStore.isTemporary(this, uri)) out += MenuAction("keep", "Keep permanently", R.drawable.ic_keep, subtitle = "Stays in Downloads") {
+        if (SharedTextStore.isTemporary(this, uri)) out += MenuAction("keep", "Keep permanently", R.drawable.ic_keep) {
             SharedTextStore.keepPermanently(this, uri)
             Toast.makeText(this, "This file will be kept in Downloads", Toast.LENGTH_SHORT).show()
         }
@@ -463,16 +463,16 @@ class TextViewerActivity : AppCompatActivity() {
 
     private fun prettyJsonOrRaw(text: String): String {
         if (headTruncated || tailMode) {
-            jsonNote = "Showing the raw text: only part of this file is loaded"
+            jsonNote = "Showing raw text: only part of the file is loaded"
             return text
         }
         if (extension == "jsonl" || extension == "ndjson") return text
         val result = com.filemanager.app.text.JsonFormatter.format(text)
         if (!result.ok) {
-            jsonNote = "Couldn't format this file: ${result.problem}. Showing the raw text."
+            jsonNote = "Couldn't format this file. Showing raw text."
             return text
         }
-        if (result.json5Features.isNotEmpty()) jsonNote = "Formatted for reading (JSON5 style: ${result.json5Features.joinToString(", ")}). The file is unchanged."
+        if (result.json5Features.isNotEmpty()) jsonNote = "Formatted for reading. The file is unchanged."
         return result.text
     }
 
@@ -519,13 +519,13 @@ class TextViewerActivity : AppCompatActivity() {
 
     private fun buildMarkdown(text: String): View {
         if (text.length > MARKDOWN_RENDER_LIMIT) {
-            jsonNote = "This Markdown file is large, so it is shown as source. Rendering is limited to ${MARKDOWN_RENDER_LIMIT / 1000} thousand characters."
+            jsonNote = "Large file: shown as source."
             return buildCode(text)
         }
         val document = com.filemanager.app.md.MarkdownParser.parse(text)
         val doc = MarkdownDocView(this, document, sizeSp() + MARKDOWN_SIZE_BONUS)
         mdDoc = doc
-        if (document.truncated) jsonNote = "Very long document: the rest is not shown. Switch to source to read everything."
+        if (document.truncated) jsonNote = "Very long document: the rest is not shown."
         return verticalScroller(doc, wrapped = true)
     }
 

@@ -1,8 +1,9 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- ONE theme for every screen: Obsidian Glass (true black, glass panels, one green accent). It is a plain dark Material 3 base,
-         not DayNight: there is no light variant and nothing follows the system setting. All colours come from values/colors.xml. -->
-    <style name="Theme.FileManager" parent="Theme.Material3.Dark.NoActionBar">
+    <!-- ONE theme for every screen: Obsidian Glass (true black, flat panels, one green accent) with a matching light appearance (3.8).
+         The base is Material 3 DayNight; every colour is overridden from the colour tables: values/colors.xml is the dark palette and
+         values-notnight/colors.xml the light one. Settings, Appearance chooses Dark (the default), Light or System. -->
+    <style name="Theme.FileManager" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/uv_primary</item>
         <item name="colorOnPrimary">@color/uv_on_primary</item>
         <item name="colorPrimaryContainer">@color/uv_primary_container</item>
@@ -45,8 +46,8 @@
         <!-- Bars are transparent: screens draw edge to edge and pad for the insets themselves. -->
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLightStatusBar">@bool/uv_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/uv_light_bars</item>
         <item name="android:navigationBarDividerColor">@android:color/transparent</item>
         <item name="android:enforceNavigationBarContrast" tools:targetApi="29">false</item>
         <item name="android:colorAccent">@color/uv_primary</item>

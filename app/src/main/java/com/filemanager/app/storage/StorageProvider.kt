@@ -23,6 +23,12 @@ interface StorageProvider {
     val kind: LocationKind
     val rootId: String
 
+    /**
+     * True for a place across a network (Google Drive, a paired phone) whose files can be read again from any byte offset
+     * ([openRange] is a real range request). Copies from such a place wait out a broken connection and continue where they stopped.
+     */
+    val resumable: Boolean get() = false
+
     fun getItem(itemId: String): StorageItem?
     fun listChildren(parentId: String): List<StorageItem>
     fun info(): StorageInfo?

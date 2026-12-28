@@ -220,7 +220,7 @@ class PdfSession private constructor(
     override fun linksOf(page: Int): List<PdfLink> {
         val c = content ?: return emptyList()
         val (sx, sy) = ratio(page)
-        return c.pageLinks(page).map { if (sx == 1f && sy == 1f) it else PdfLink(scaled(it.rect, sx, sy), it.pageIndex, it.uri) }
+        return c.pageLinks(page).map { if (sx == 1f && sy == 1f) it else PdfLink(scaled(it.rect, sx, sy), it.pageIndex, it.uri, it.yFraction) }
     }
 
     fun close() {

@@ -37,10 +37,18 @@ class GoogleTokenSource(private val context: Context, private val email: String)
             return (result.accessToken ?: throw StorageException(StorageException.Kind.DENIED, "Google did not give access to Drive")).also { last = it }
         } catch (e: StorageException) { throw e
         } catch (e: java.util.concurrent.ExecutionException) {
-            throw StorageException(StorageException.Kind.DENIED, DriveAccounts.explain(e.cause ?: e), e)
+            val cause = e.cause ?: e
+            // No internet is not "access denied": a Drive folder that was saved offline must still open, and a copy must wait, not fail.
+            if (DriveAccounts.isNetworkFailure((cause as? com.google.android.gms.common.api.ApiException)?.statusCode, cause.message.orEmpty(), cause))
+                throw StorageException(StorageException.Kind.OFFLINE, "Couldn't reach Google. Check the connection.", e)
+            throw StorageException(StorageException.Kind.DENIED, DriveAccounts.explain(cause), e)
         } catch (e: java.util.concurrent.TimeoutException) {
             throw StorageException(StorageException.Kind.OFFLINE, "Google took too long to answer", e)
-        } catch (e: Exception) { throw StorageException(StorageException.Kind.DENIED, DriveAccounts.explain(e), e) }
+        } catch (e: Exception) {
+            if (DriveAccounts.isNetworkFailure((e as? com.google.android.gms.common.api.ApiException)?.statusCode, e.message.orEmpty(), e))
+                throw StorageException(StorageException.Kind.OFFLINE, "Couldn't reach Google. Check the connection.", e)
+            throw StorageException(StorageException.Kind.DENIED, DriveAccounts.explain(e), e)
+        }
     }
 }
 
@@ -52,6 +60,7 @@ class DriveAccounts(
     private val app: Application,
     private val registry: StorageRegistry,
     private val prefs: KeyValueStore,
+    private val network: com.filemanager.app.storage.NetworkWait = com.filemanager.app.storage.NetworkWait.NONE,
     private val allowMobileData: () -> Boolean
 ) {
     private val pins = FilePinStore(File(app.filesDir, "drive-offline"))
@@ -63,7 +72,7 @@ class DriveAccounts(
 
     private fun register(email: String) {
         val provider = providers.getOrPut(email) {
-            DriveProvider(email, DriveApi(GoogleTokenSource(app, email), transferGate = ::gate), pins, File(app.cacheDir, "drive-tmp"))
+            DriveProvider(email, DriveApi(GoogleTokenSource(app, email), transferGate = ::gate, network = network), pins, File(app.cacheDir, "drive-tmp"))
         }
         registry.register(provider)
     }
@@ -111,6 +120,18 @@ class DriveAccounts(
             val text = e.message.orEmpty()
             val code = (e as? com.google.android.gms.common.api.ApiException)?.statusCode
             return explainCode(code, text)
+        }
+
+        /**
+         * True when Google's sign-in failed only because the phone has no usable connection (Play services status NETWORK_ERROR 7,
+         * INTERRUPTED 14, TIMEOUT 15, or the call was cut during an update 20 to 22; or an unreachable host). Pure and testable.
+         */
+        fun isNetworkFailure(code: Int?, text: String, cause: Throwable? = null): Boolean {
+            if (code != null) return code in setOf(7, 14, 15, 20, 21, 22)
+            var c: Throwable? = cause
+            while (c != null) { if (c is java.io.IOException) return true; c = c.cause }
+            val t = text.uppercase()
+            return t.trimStart().startsWith("7:") || "NETWORK_ERROR" in t || "UNKNOWNHOST" in t || "TIMED OUT" in t || "UNABLE TO RESOLVE HOST" in t
         }
 
         /** Pure and testable: [code] is the Google Play services status code when there is one, [text] the exception message. */

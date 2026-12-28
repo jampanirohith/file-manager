@@ -77,6 +77,8 @@ class BrowseScreen(
         fun requestAccess()
         fun openSettings()
         fun addStorage()
+        /** Unlocks the private vault (setting it up the first time), then runs [then]. */
+        fun unlockVault(then: () -> Unit)
     }
 
     /** Extra rows for the More menu of the selection bar (Add to Common Storage, Keep offline ...), supplied by later features. */
@@ -280,7 +282,7 @@ class BrowseScreen(
         gravity = Gravity.CENTER_VERTICAL
         background = ViewerUi.glass(activity, 16)
         setPadding(dp(14), dp(8), dp(8), dp(8)); visibility = View.GONE
-        addView(TextView(activity).apply { text = "Only photos, videos and audio are shown. Allow all files to see everything."; textSize = 13.5f; setTextColor(p.secondary) }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(TextView(activity).apply { text = "Only photos, videos and audio are shown."; textSize = 13.5f; setTextColor(p.secondary) }, LinearLayout.LayoutParams(0, -2, 1f))
         addView(ViewerUi.textButton(activity, "Allow") { host.requestAccess() })
     }
 
@@ -398,6 +400,11 @@ class BrowseScreen(
     fun openFolder(storageId: String, itemId: String? = null, viaStorages: Boolean = false): Boolean {
         val provider = registry.get(storageId)
         if (provider == null) { Diag.log("browse", "asked to open a storage that is not there"); return false }
+        // The private vault only opens after the person unlocked it (fingerprint or screen lock).
+        if (provider.kind == LocationKind.VAULT && !services.vault.isUnlocked) {
+            host.unlockVault { openFolder(storageId, itemId, viaStorages) }
+            return false
+        }
         category = null
         storagesOpen = false
         fromStorages = viaStorages
@@ -680,7 +687,7 @@ class BrowseScreen(
         val pend = pending
         val hub = services.hubOrNull
         val rows = ArrayList<Entry>()
-        val order = listOf(LocationKind.PHONE, LocationKind.REMOVABLE, LocationKind.COMMON, LocationKind.DEVICE, LocationKind.DRIVE)
+        val order = listOf(LocationKind.PHONE, LocationKind.REMOVABLE, LocationKind.COMMON, LocationKind.DEVICE, LocationKind.DRIVE, LocationKind.VAULT)
         // While a destination is being chosen, the folder the items came from comes first: copying inside it is the commonest case.
         if (pend?.hereProvider != null && pend.hereFolder != null) {
             val here = registry.get(pend.hereProvider)
@@ -704,6 +711,7 @@ class BrowseScreen(
                 LocationKind.PHONE, LocationKind.REMOVABLE -> (sizes[provider.id] ?: services.space.known(provider.id))?.takeIf { it.total > 0 }?.let { "${PathUtil.formatCapacity(it.free)} free of ${PathUtil.formatCapacity(it.total)}" } ?: "Storage"
                 LocationKind.COMMON -> "Shared between your devices"
                 LocationKind.DRIVE -> "Google Drive"
+                LocationKind.VAULT -> if (services.vault.isUnlocked) "Private vault | Unlocked" else "Private vault | Locked"
                 LocationKind.DEVICE -> when (hub?.linkState((provider as? com.filemanager.app.device.RemoteDeviceProvider)?.device?.deviceId.orEmpty())) {
                     com.filemanager.app.device.LinkState.CONNECTED -> "Paired device | Connected"
                     com.filemanager.app.device.LinkState.UNREACHABLE -> "Paired device | Not reachable, saved folders available"
@@ -794,7 +802,7 @@ class BrowseScreen(
             allEntries = emptyList(); shown = emptyList(); chain = result.chain; writable = false
             adapter.submit(emptyList())
             stateView.message(R.drawable.ic_lock, "Android keeps this folder private",
-                "Since Android 11 the system blocks Android/data and Android/obb for every file manager, even with All files access. Your phone's own Files app can open it.",
+                "Android blocks this folder for every file manager. Your phone's Files app can open it.",
                 "Open in system Files" to { SystemFolders.openInSystemFiles(activity, result.path) }, "Why?" to { SystemFolders.explain(activity, result.path) })
             renderHeader()
             return
@@ -827,7 +835,7 @@ class BrowseScreen(
                     // Access to all files is already allowed, so asking for it again would be wrong: Android itself refuses this folder.
                     stateView.message(R.drawable.ic_lock, "Android doesn't let apps open this", e.message.orEmpty().ifBlank { "This folder can't be read." }, "Try again" to { load() })
                 } else stateView.message(R.drawable.ic_lock, "Allow access to your files",
-                    "File Manager can't see files here until you allow it. Photos, videos and audio work with the smaller permission; everything else needs All files access.",
+                    "Allow access to see the files in this folder.",
                     "Allow access" to { host.requestAccess() }, "Try again" to { load() })
             StorageException.Kind.OFFLINE -> stateView.message(R.drawable.ic_wifi, "Not available right now", e.message.orEmpty(), "Try again" to { load() })
             else -> stateView.message(R.drawable.ic_warning, "Couldn't open this folder", e.message.orEmpty(), "Try again" to { load() })
@@ -839,7 +847,7 @@ class BrowseScreen(
         val c = category
         when {
             searching && query.isNotEmpty() -> stateView.message(R.drawable.ic_search, "No results", "Nothing matches \"$query\".")
-            c != null -> stateView.message(R.drawable.ic_folder_open, "No ${c.label.lowercase()} found", "Files that were just created can take a moment to appear.", "Refresh" to { load() })
+            c != null -> stateView.message(R.drawable.ic_folder_open, "No ${c.label.lowercase()} found", "", "Refresh" to { load() })
             else -> stateView.message(R.drawable.ic_folder_open, "This folder is empty", "")
         }
     }
@@ -1087,6 +1095,7 @@ class BrowseScreen(
 
     private fun openFile(entry: Entry) {
         val provider = registry.get(entry.item.storageId) ?: return toast("This location isn't available")
+        if (provider.kind == LocationKind.VAULT) { openVaultFile(provider, entry); return }
         if (provider.localFile(entry.item.itemId) != null) {
             // Neighbours in the same listing become the collection a picture or video viewer can swipe through.
             val files = shown.filter { !it.item.isDirectory && it.item.storageId == entry.item.storageId }.mapNotNull { provider.localFile(it.item.itemId) }
@@ -1094,6 +1103,52 @@ class BrowseScreen(
             if (index >= 0) ViewerOpenCoordinator.openLocal(activity, files, index, { toast(it) }, services.settings.openWithSystemChoice)
             return
         }
+        openRemoteFile(provider, entry, shown, savedAt)
+    }
+
+    /**
+     * A file of the private vault is decrypted into a private cache folder and opened from there in File Manager's own viewer (never handed to
+     * another app on its own). The copies are removed as soon as the vault locks, and when the app starts.
+     */
+    private fun openVaultFile(provider: StorageProvider, entry: Entry) {
+        val item = entry.item
+        if (item.size > 8L * 1024 * 1024) toast("Decrypting…")
+        io.execute {
+            try {
+                val dir = File(File(activity.cacheDir, "vault-open"), item.itemId)
+                dir.mkdirs()
+                val target = File(dir, com.filemanager.app.ShareNaming.sanitizeFileName(item.name, 120))
+                if (!target.isFile || target.length() != item.size) {
+                    val partial = File(dir, ".part")
+                    provider.openRead(item.itemId).use { input -> partial.outputStream().use { out -> input.copyTo(out, 128 * 1024) } }
+                    if (target.exists()) target.delete()
+                    if (!partial.renameTo(target)) throw StorageException(StorageException.Kind.IO, "The decrypted copy could not be made")
+                }
+                services.main.post { ViewerOpenCoordinator.openLocal(activity, listOf(target), 0, { toast(it) }, false) }
+            } catch (e: StorageException) {
+                services.main.post { toast(if (e.kind == StorageException.Kind.DENIED) "The private vault is locked" else "Couldn't open it: ${e.message}") }
+            } catch (e: Exception) {
+                services.main.post { toast("Couldn't open it: ${e.message ?: e.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    /** The storage this screen is showing ("vault" for the private vault), or null on Home-like lists. */
+    fun showingStorage(): String? = providerId
+
+    /** A pinned file of Google Drive or of another phone, opened from the home screen or the widget exactly as if it had been tapped in its folder. */
+    fun openPinned(item: StorageItem) {
+        val provider = registry.get(item.storageId) ?: return toast("This location isn't available")
+        val entry = Entry(item, "")
+        openRemoteFile(provider, entry, listOf(entry), 0L)
+    }
+
+    /**
+     * Opens a file that does not live on this phone: its offline copy when there is one, a stream for a video or song, otherwise a download first.
+     * [shown] are the files around it in the list it was tapped in (what a picture viewer may swipe through) and [savedAt] is when that list was
+     * saved (0 for a live one).
+     */
+    private fun openRemoteFile(provider: StorageProvider, entry: Entry, shown: List<Entry>, savedAt: Long) {
         // A file that was saved offline opens from this phone with or without a connection, together with the other saved files of its folder.
         if (provider.kind == LocationKind.DEVICE || provider.kind == LocationKind.DRIVE) {
             val store = services.offline
@@ -1243,12 +1298,12 @@ class BrowseScreen(
                 // The folder on screen can be put on the home screen or in the Quick access widget.
                 if (category == null && !searching && chain.isNotEmpty()) rows += PinActions.menuRows(activity, services, listOf(chain.last()), {})
                     .map { r -> MenuAction(r.id, if (r.id == "pin_home") "Add this folder to home screen" else "Add this folder to widget", r.iconRes, r.group, r.subtitle, r.enabled, r.destructive, r.onClick) }
-                rows += MenuAction("sort", "Sort by", R.drawable.ic_sort, MenuGroup.FILE) { FmDialogs.sort(activity, effectiveSort()) { spec -> setSort(spec) } }
+                rows += MenuAction("sort", "Sort by", R.drawable.ic_sort, MenuGroup.VIEWER) { FmDialogs.sort(activity, effectiveSort()) { spec -> setSort(spec) } }
                 if (!albumGrid()) rows += MenuAction("view", if (grid) "List view" else "Grid view", if (grid) R.drawable.ic_list else R.drawable.ic_grid, MenuGroup.VIEWER) { toggleView() }
                 rows += MenuAction("hidden", if (settings.showHidden) "Hide hidden files" else "Show hidden files", R.drawable.ic_visibility, MenuGroup.VIEWER) {
                     settings.showHidden = !settings.showHidden; load()
                 }
-                rows += MenuAction("refresh", "Refresh", R.drawable.ic_reload, MenuGroup.APPEARANCE) { load() }
+                rows += MenuAction("refresh", "Refresh", R.drawable.ic_reload, MenuGroup.VIEWER) { load() }
             }
         }
         ViewerUi.showMenu(activity, moreButton, rows)
@@ -1414,12 +1469,13 @@ class BrowseScreen(
         val what = if (items.size == 1) "\"${items[0].name}\"" else "${items.size} items"
         val message = when {
             kinds.all { it == com.filemanager.app.storage.LocationKind.PHONE || it == com.filemanager.app.storage.LocationKind.REMOVABLE } ->
-                "They move to Recently deleted and are removed for good after 30 days."
+                "They move to Recently deleted for 30 days."
             kinds == setOf(com.filemanager.app.storage.LocationKind.COMMON) ->
-                "They are deleted from every device that shares Common Storage. Each device keeps them in Recently deleted for 30 days."
-            kinds == setOf(com.filemanager.app.storage.LocationKind.DRIVE) -> "They move to the trash in Google Drive, where they stay for 30 days."
+                "They are deleted on every device that shares Common Storage."
+            kinds == setOf(com.filemanager.app.storage.LocationKind.DRIVE) -> "They move to the Google Drive trash."
+            kinds == setOf(com.filemanager.app.storage.LocationKind.VAULT) -> "They are deleted from the vault for good."
             kinds == setOf(com.filemanager.app.storage.LocationKind.DEVICE) ->
-                "They are deleted on ${registry.get(items[0].storageId)?.label ?: "that device"}. Where it can, that device keeps them in its Recently deleted for 30 days."
+                "They are deleted on ${registry.get(items[0].storageId)?.label ?: "that device"}."
             else -> "This can't be undone."
         }
         FmDialogs.confirm(activity, "Delete $what?", message, "Delete") { performDelete(items) }

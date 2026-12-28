@@ -62,6 +62,7 @@ class DriveProvider(
     override val label: String = account
     override val kind = LocationKind.DRIVE
     override val rootId: String = ROOT
+    override val resumable: Boolean get() = true
 
     private class Cached(val at: Long, val files: List<DriveFile>)
     private val listings = ConcurrentHashMap<String, Cached>()

@@ -189,6 +189,8 @@ class VlcEngine(private val context: Context, private val callbacks: Callbacks) 
     fun isSeekable(): Boolean = player?.isSeekable() == true
 
     fun setRate(rate: Float) { player?.setRate(rate) }
+    /** The player's own volume: 100 is normal, up to 200 amplifies (the phone's media volume is separate). */
+    fun setVolumePercent(percent: Int) { player?.setVolume(percent.coerceIn(0, 200)) }
     fun rate(): Float = player?.getRate() ?: 1f
 
     fun audioTracks(): List<Track> = (player?.getAudioTracks() ?: emptyArray()).map { Track(it.id, it.name ?: "Track ${it.id}") }

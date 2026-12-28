@@ -46,7 +46,10 @@ class FileManager37Test {
         val calls = Regex("ViewerOpenCoordinator\\.openLocal\\(").findAll(browse).count()
         val withSetting = Regex("openLocal\\([^\\n]*services\\.settings\\.openWithSystemChoice").findAll(browse).count()
         assertTrue(calls >= 4)
-        assertEquals("every call passes the setting", calls, withSetting)
+        // The one exception is a file of the private vault, which is never handed to another app.
+        val vault = browse.substringAfter("private fun openVaultFile").substringBefore("\n    }\n")
+        assertTrue(vault.contains("openLocal(activity, listOf(target), 0, { toast(it) }, false)"))
+        assertEquals("every other call passes the setting", calls - 1, withSetting)
         // streamed videos and songs stay in the built-in player: other apps cannot read the local stream address
         assertTrue(source("fm/StreamOpen.kt").contains("ViewerRouter.forwardIntent"))
     }
@@ -92,7 +95,7 @@ class FileManager37Test {
         assertTrue(sheet.contains("class Toggle"))
         val video = source("VideoViewerActivity.kt")
         val root = video.substringAfter("private fun rootPage()").substringBefore("private fun speedPage()")
-        for (h in listOf("Playback", "Picture", "Subtitles and sound", "Controls")) assertTrue(h, root.contains("Heading(\"$h\")"))
+        for (h in listOf("Playback", "Picture", "Subtitles and sound", "More")) assertTrue(h, root.contains("Heading(\"$h\")"))
         assertTrue(root.contains("\"Repeat\""))
     }
 
@@ -116,17 +119,20 @@ class FileManager37Test {
 
     @Test fun theViewerOffersSetAsWallpaperForPicturesNotForVectors() {
         val image = source("ImageViewerActivity.kt")
-        assertTrue(image.contains("MenuAction(\"wallpaper\", \"Set as wallpaper\""))
-        assertTrue("only when there is a raster picture on screen", image.contains("if (zoomView != null) out += MenuAction(\"wallpaper\""))
+        // 3.8 moved it under "More…" with the scanner and the other picture tools.
+        assertTrue(image.contains("ViewerUi.OptionRow(\"Set as wallpaper\""))
+        assertTrue("only when there is a raster picture on screen", image.contains("if (zoomView != null) out += MenuAction(\"more\", \"More…\""))
         assertTrue(image.contains("WallpaperSetter.attachIntent"))
     }
 
     // ---- Version ---------------------------------------------------------------------------------------------------
 
-    @Test fun theVersionIs37() {
+    @Test fun theVersionIsAtLeast37() {
         val gradle = File(appDir, "build.gradle.kts").readText()
-        assertTrue(gradle.contains("versionName = \"3.7\""))
-        assertTrue(gradle.contains("versionCode = 19"))
+        val name = Regex("""versionName = "(\d+)\.(\d+)"""").find(gradle)!!.groupValues
+        val major = name[1].toInt(); val minor = name[2].toInt()
+        assertTrue(major > 3 || (major == 3 && minor >= 7))
+        assertTrue(Regex("""versionCode = (\d+)""").find(gradle)!!.groupValues[1].toInt() >= 19)
         assertTrue(gradle.contains("applicationId = \"com.filemanager.app\""))
     }
 

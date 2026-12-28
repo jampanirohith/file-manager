@@ -10,10 +10,12 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
+import com.filemanager.app.ApkInstaller
 import com.filemanager.app.BackPolicy
 import com.filemanager.app.R
 import com.filemanager.app.ShareCache
 import com.filemanager.app.UvPalette
+import com.filemanager.app.UvTheme
 import com.filemanager.app.ViewerUi
 import com.filemanager.app.ViewerUtils
 import android.content.Intent
@@ -22,6 +24,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.filemanager.app.hub.HostService
 import com.filemanager.app.storage.AccessMode
 import com.filemanager.app.storage.PathUtil
+import com.filemanager.app.storage.ThemeChoice
 import com.filemanager.app.storage.ViewMode
 import java.util.concurrent.Executors
 
@@ -41,6 +44,7 @@ class SettingsActivity : AppCompatActivity() {
         if (granted) next?.invoke() else build()
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val vaultGate = VaultGate(this)
 
     private fun withNetwork(block: () -> Unit, otherwise: () -> Unit = {}) {
         if (LocalNetwork.granted(this)) block() else {
@@ -85,15 +89,30 @@ class SettingsActivity : AppCompatActivity() {
         if (services.hubOrNull == null) services.inBackground { services.ensureHub(); services.main.post { if (!isFinishing) build() } }
     }
 
-    override fun onDestroy() { io.shutdownNow(); super.onDestroy() }
+    override fun onDestroy() { vaultGate.dismiss(); io.shutdownNow(); super.onDestroy() }
 
     // ---- Building the rows -------------------------------------------------------------------------------
 
     private fun build() {
         column.removeAllViews()
         val s = services.settings
+        section("Appearance") {
+            choiceRow("Theme", s.themeChoice.label) {
+                ViewerUi.showChoiceDialog(
+                    this@SettingsActivity, "Theme",
+                    ThemeChoice.values().map { ViewerUi.ChoiceOption(it.label, detail = it.detail) },
+                    s.themeChoice.ordinal
+                ) { i ->
+                    val choice = ThemeChoice.values()[i]
+                    s.themeChoice = choice
+                    // Every open screen is recreated in the new appearance; when nothing changes (Dark to System on a dark phone) the rows are only redrawn.
+                    UvTheme.apply(applicationContext, choice)
+                    build()
+                }
+            }
+        }
         section("Files") {
-            switchRow("Show hidden files", "Files and folders whose name starts with a dot", s.showHidden) { s.showHidden = it }
+            switchRow("Show hidden files", null, s.showHidden) { s.showHidden = it }
             choiceRow("Default view", if (s.viewMode == ViewMode.GRID) "Grid" else "List") {
                 ViewerUi.showChoiceDialog(this@SettingsActivity, "Default view", listOf(ViewerUi.ChoiceOption("List"), ViewerUi.ChoiceOption("Grid")), if (s.viewMode == ViewMode.GRID) 1 else 0) { i ->
                     s.viewMode = if (i == 1) ViewMode.GRID else ViewMode.LIST; build()
@@ -103,52 +122,24 @@ class SettingsActivity : AppCompatActivity() {
                 ViewerUi.showChoiceDialog(
                     this@SettingsActivity, "Open files with",
                     listOf(
-                        ViewerUi.ChoiceOption("Android's app chooser", detail = "Opens in the app you made the default for that kind of file, otherwise asks"),
-                        ViewerUi.ChoiceOption("File Manager's own viewers", detail = "Always opens inside File Manager")
+                        ViewerUi.ChoiceOption("Android's app chooser", detail = "Your default apps"),
+                        ViewerUi.ChoiceOption("File Manager's own viewers")
                     ),
                     if (s.openWithSystemChoice) 0 else 1
                 ) { i -> s.openWithSystemChoice = i == 0; build() }
             }
             if (s.openWithSystemChoice) {
-                choiceRow("Change the app a file type opens in", "Opens this app's Android settings: Open by default, then Clear defaults") {
+                choiceRow("Default apps", "Change in Android settings") {
                     try {
                         startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
                     } catch (_: Exception) { android.widget.Toast.makeText(this@SettingsActivity, "Open Android Settings, Apps, File Manager", android.widget.Toast.LENGTH_LONG).show() }
                 }
-                note("Videos and songs streamed from another device or Google Drive always play in File Manager's own player.")
             }
             choiceRow("Sort by", FmDialogs.sortLabel(s.sort)) { FmDialogs.sort(this@SettingsActivity, s.sort) { spec -> s.sort = spec; build() } }
-            switchRow("Search in all locations", "Off: search only the folder you are in", s.searchAllLocations) { s.searchAllLocations = it }
+            switchRow("Search in all locations", null, s.searchAllLocations) { s.searchAllLocations = it }
         }
-        section("Home screen") {
-            val count = PinStores.quickAccess(this@SettingsActivity).size
-            choiceRow("Quick access widget", if (count == 0) "Nothing added yet" else if (count == 1) "1 item: tap to see or remove" else "$count items: tap to see or remove") {
-                PinActions.manage(this@SettingsActivity); build()
-            }
-            choiceRow("Add the widget to your home screen", if (QuickAccessWidget.isPlaced(this@SettingsActivity)) "It is on a home screen already" else "Shows the files and folders you added") {
-                PinActions.offerWidget(this@SettingsActivity)
-            }
-            note("Files, folders and storages: long-press a storage, or select something in Browse and choose More, then Add to home screen or Add to widget.")
-        }
-        devicesSection()
-        commonSection()
-        driveSection()
-        val mode = AccessProbe.mode(this)
-        section("Access") {
-            choiceRow("File access", AccessFlow.describe(mode)) {
-                if (mode == AccessMode.FULL) AccessFlow.openAllFilesPage(this@SettingsActivity)
-                else AccessFlow.explain(this@SettingsActivity, mode, { perms -> requestPermissions(perms, 7) })
-            }
-            note(
-                if (mode == AccessMode.FULL) "File Manager can open, copy, move, rename and delete files in your folders. Tap to review or turn it off."
-                else "Allow access to all files to see documents, downloads and other folders. Files other apps send to File Manager always open."
-            )
-        }
-        section("Sync") {
-            switchRow("Use mobile data for Google Drive", "Off: Drive files are uploaded and downloaded only on Wi-Fi. Phone-to-phone sync always needs a shared Wi-Fi.", s.syncOnMobileData) { s.syncOnMobileData = it }
-        }
-        offlineSection()
         section("Storage") {
+            choiceRow("Storage analyzer", "Space by type, folder and app") { startActivity(Intent(this@SettingsActivity, com.filemanager.app.analyzer.StorageAnalyzerActivity::class.java)) }
             val detail = choiceRowView("Clear temporary files", "Calculating…") {
                 io.execute {
                     OpenCache.clear(applicationContext)
@@ -170,20 +161,54 @@ class SettingsActivity : AppCompatActivity() {
                 val views = runCatching { services.listings.size() + services.categoryIndex.size() }.getOrDefault(0L)
                 services.main.post {
                     if (isFinishing) return@post
-                    detail.text = if (temp <= 0) "Nothing to clear" else PathUtil.formatSize(temp) + " of copies and thumbnails"
-                    saved.text = if (views <= 0) "Nothing saved" else PathUtil.formatSize(views) + " · lets other devices and Drive be browsed offline"
+                    detail.text = if (temp <= 0) "Nothing to clear" else PathUtil.formatSize(temp)
+                    saved.text = if (views <= 0) "Nothing saved" else PathUtil.formatSize(views)
                 }
             }
         }
+        vaultSection()
+        section("Home screen") {
+            val count = PinStores.quickAccess(this@SettingsActivity).size
+            choiceRow("Quick access widget", if (count == 0) "Nothing added yet" else if (count == 1) "1 item" else "$count items") {
+                PinActions.manage(this@SettingsActivity); build()
+            }
+            choiceRow("Add widget to home screen", if (QuickAccessWidget.isPlaced(this@SettingsActivity)) "Already added" else null) {
+                PinActions.offerWidget(this@SettingsActivity)
+            }
+        }
+        devicesSection()
+        commonSection()
+        driveSection()
+        offlineSection()
+        permissionsSection()
         section("About") {
             val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty()
             choiceRow("File Manager", "Version $version") { }
-            choiceRow("Diagnostics", "Why Drive or paired devices don't work: the details, to copy or share") { FmDialogs.report(this@SettingsActivity, "Diagnostics", DiagReport.build(this@SettingsActivity, services)) }
-            choiceRow("Open-source licences", "The libraries and the typeface this app is built with") {
+            choiceRow("Diagnostics", "Copy or share the details") { FmDialogs.report(this@SettingsActivity, "Diagnostics", DiagReport.build(this@SettingsActivity, services)) }
+            choiceRow("Open-source licences", null) {
                 val text = try { resources.openRawResource(R.raw.notices).bufferedReader().use { it.readText() } } catch (_: Exception) { "The licence text could not be read." }
                 FmDialogs.report(this@SettingsActivity, "Open-source licences", text)
             }
-            note("A file manager and viewer. Every viewer works offline; files stay on your devices unless you add a cloud account or a paired phone yourself.")
+        }
+    }
+
+    /** What File Manager is allowed to do on the phone: all-files access, battery use while copying, installing apps. */
+    private fun permissionsSection() {
+        val mode = AccessProbe.mode(this)
+        section("Permissions") {
+            choiceRow("File access", AccessFlow.describe(mode)) {
+                if (mode == AccessMode.FULL) AccessFlow.openAllFilesPage(this@SettingsActivity)
+                else AccessFlow.explain(this@SettingsActivity, mode, { perms -> requestPermissions(perms, 7) })
+            }
+            val power = getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+            val unrestricted = power.isIgnoringBatteryOptimizations(packageName)
+            choiceRow("Battery use while copying", if (unrestricted) "Not restricted" else "Optimised") {
+                try { startActivity(android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                catch (_: Exception) { try { startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName"))) } catch (_: Exception) { } }
+            }
+            choiceRow("Install apps from files", if (ApkInstaller.canInstall(this@SettingsActivity)) "Allowed" else "Off") {
+                try { startActivity(ApkInstaller.settingsIntent(this@SettingsActivity)) } catch (_: Exception) { }
+            }
         }
     }
 
@@ -202,7 +227,7 @@ class SettingsActivity : AppCompatActivity() {
                 }
                 ViewerUi.showChoiceDialog(this@SettingsActivity, "Saved offline", options, -1) { i ->
                     val m = marks.getOrNull(i) ?: return@showChoiceDialog
-                    FmDialogs.confirm(this@SettingsActivity, "Remove the offline copy?", "\"${m.name}\" will no longer open without a connection. The original is not touched.", "Remove") {
+                    FmDialogs.confirm(this@SettingsActivity, "Remove the offline copy?", "\"${m.name}\" will no longer open without a connection.", "Remove") {
                         io.execute {
                             store.forget(m.storageId, com.filemanager.app.storage.StorageItem(m.storageId, m.itemId, null, m.name, m.isDirectory))
                             services.main.post { if (!isFinishing) build() }
@@ -215,13 +240,12 @@ class SettingsActivity : AppCompatActivity() {
                     val bytes = runCatching { store.size() }.getOrDefault(0L)
                     services.main.post { if (!isFinishing) list.text = marks.size.toString() + (if (marks.size == 1) " item" else " items") + " · " + PathUtil.formatSize(bytes) + " on this phone" }
                 }
-                choiceRow("Remove all offline copies", "Frees the space; the originals are not touched") {
-                    FmDialogs.confirm(this@SettingsActivity, "Remove every offline copy?", "Files saved from other devices and Google Drive will need a connection to open again.", "Remove all") {
+                choiceRow("Remove all offline copies", null) {
+                    FmDialogs.confirm(this@SettingsActivity, "Remove every offline copy?", "These files will need a connection to open again.", "Remove all") {
                         io.execute { store.clear(); services.main.post { if (!isFinishing) build() } }
                     }
                 }
             }
-            note("Use Save offline in the three-dot menu of a folder or file on another device or in Google Drive. Saved folders open and can be browsed with no connection.")
         }
     }
 
@@ -236,7 +260,7 @@ class SettingsActivity : AppCompatActivity() {
                     io.execute { hub.deviceName = n; services.main.post { if (!isFinishing) build() } }
                 }
             }
-            switchRow("Make this device available", "Paired devices on the same Wi-Fi can browse and copy files from this phone. A notification shows while it is on.", hub.available) { on ->
+            switchRow("Make this device available", "Paired devices can browse this phone", hub.available) { on ->
                 if (on) withNetwork({
                     io.execute { hub.available = true; services.main.post { HostService.sync(this, true); build() } }
                     if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -252,15 +276,14 @@ class SettingsActivity : AppCompatActivity() {
                 }
                 choiceRow(d.name, state + if (d.commonStorage) " · shares Common Storage" else "") { DeviceDialogs.manage(this, services, d) { build() } }
             }
-            choiceRow("Add device", "Pair another phone or tablet with a QR code") { withNetwork({ startActivity(Intent(this, PairActivity::class.java)) }) }
-            note("Devices find each other on the same Wi-Fi (one phone's hotspot works too). Another phone can only open this one while it is paired and either has File Manager open or \"Make this device available\" is on. A paired phone can read and copy files here. It can add, rename, move or delete them only after you allow that for that device (tap it below, then Allow changes); what it deletes goes to Recently deleted first.")
+            choiceRow("Add device", null) { withNetwork({ startActivity(Intent(this, PairActivity::class.java)) }) }
         }
     }
 
     private fun commonSection() {
         val hub = services.hubOrNull ?: return
         section("Common Storage") {
-            switchRow("Common Storage", "One folder copied between your paired devices, available offline on each. It syncs by itself, all the time, while the devices are on the same Wi-Fi.", hub.commonEnabled) { on ->
+            switchRow("Common Storage", "A folder kept in sync on paired devices", hub.commonEnabled) { on ->
                 if (on) CommonSetup.turnOn(this, services) { build() } else io.execute { hub.commonEnabled = false; services.main.post { build() } }
             }
             if (hub.commonEnabled) {
@@ -271,12 +294,11 @@ class SettingsActivity : AppCompatActivity() {
                         io.execute { val r = hub.syncNow(); services.main.post { if (!isFinishing) { Toast.makeText(this, SyncText.of(r), Toast.LENGTH_LONG).show(); build() } } }
                     })
                 }
-                choiceRow("Remove Common Storage from this phone", "Deletes this phone's copy. Your other devices keep theirs.") {
-                    FmDialogs.confirm(this, "Remove Common Storage from this phone?", "Everything in Common Storage on this phone is deleted from this phone only. Devices that share it keep their copies, and you can set it up again later.", "Remove") {
+                choiceRow("Remove Common Storage from this phone", null) {
+                    FmDialogs.confirm(this, "Remove Common Storage from this phone?", "Its files are deleted from this phone only. Your other devices keep their copies.", "Remove") {
                         io.execute { services.removeCommonCopy(); services.main.post { if (!isFinishing) { Toast.makeText(this, "Removed from this phone", Toast.LENGTH_SHORT).show(); build() } } }
                     }
                 }
-                note("Deleting a file in Common Storage deletes it on every device; each device keeps it in Recently deleted for 30 days. If two devices change the same file, both versions are kept.")
             }
         }
     }
@@ -284,9 +306,9 @@ class SettingsActivity : AppCompatActivity() {
     private fun driveSection() {
         section("Google Drive") {
             val emails = services.drive.emails()
-            for (e in emails) choiceRow(e, "Signed in · tap to remove") { DeviceDialogs.manageDrive(this, services, e) { build() } }
-            choiceRow(if (emails.isEmpty()) "Add Google account" else "Add another Google account", "Browse, upload and save Drive files offline") { startActivity(Intent(this, DriveSignInActivity::class.java)) }
-            note("Sign-in is Google's own screen, so this app never sees your password. Drive files you open are kept on this phone for up to 14 days; files you save offline stay until you remove them.")
+            for (e in emails) choiceRow(e, "Signed in") { DeviceDialogs.manageDrive(this, services, e) { build() } }
+            choiceRow(if (emails.isEmpty()) "Add Google account" else "Add another Google account", null) { startActivity(Intent(this, DriveSignInActivity::class.java)) }
+            switchRow("Use mobile data for Drive", null, services.settings.syncOnMobileData) { services.settings.syncOnMobileData = it }
         }
     }
 
@@ -298,6 +320,38 @@ class SettingsActivity : AppCompatActivity() {
 
     /** The rounded card the rows of the current section live in; null between sections and after a note. */
     private var group: LinearLayout? = null
+
+    /** The private vault: set up or unlock, lock now, how soon it locks by itself, a new recovery code, and deleting it. */
+    private fun vaultSection() {
+        val vault = services.vault
+        val s = services.settings
+        section("Private vault") {
+            if (!vault.exists()) {
+                choiceRow("Set up the private vault", "Opens with your fingerprint or screen lock") { vaultGate.open { build() } }
+            } else {
+                if (vault.isUnlocked) {
+                    choiceRow("Lock now", "Unlocked") { vault.lock(); vaultGate.applySecureFlag(); build() }
+                } else {
+                    choiceRow("Unlock", "Locked") { vaultGate.open { build() } }
+                }
+                choiceRow("Lock after", s.vaultLockAfter.label) {
+                    ViewerUi.showChoiceDialog(
+                        this@SettingsActivity, "Lock the vault",
+                        com.filemanager.app.vault.LockAfter.values().map { ViewerUi.ChoiceOption(it.label) },
+                        s.vaultLockAfter.ordinal
+                    ) { i -> s.vaultLockAfter = com.filemanager.app.vault.LockAfter.values()[i]; build() }
+                }
+                choiceRow("New recovery code", null) { vaultGate.newRecoveryCode() }
+                choiceRow("Delete the private vault", null) {
+                    FmDialogs.confirm(
+                        this@SettingsActivity, "Delete the private vault?",
+                        "Every file in the vault is deleted for good, even the recovery code cannot bring them back. Move out anything you want to keep first.",
+                        "Delete"
+                    ) { vaultGate.open { io.execute { services.deleteVault(); runOnUiThread { vaultGate.applySecureFlag(); build() } } } }
+                }
+            }
+        }
+    }
 
     private fun section(title: String, body: () -> Unit) {
         val p = UvPalette.from(this)
@@ -351,7 +405,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /** A tappable row; returns its detail line so it can be updated once a value is known. */
-    private fun choiceRowView(title: String, detail: String, onClick: () -> Unit): TextView {
+    private fun choiceRowView(title: String, detail: String?, onClick: () -> Unit): TextView {
         val c = card().apply { setOnClickListener { onClick() } }
         val t = texts(title, detail)
         c.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
@@ -359,9 +413,9 @@ class SettingsActivity : AppCompatActivity() {
         return t.getChildAt(1) as TextView
     }
 
-    private fun choiceRow(title: String, detail: String, onClick: () -> Unit) { choiceRowView(title, detail, onClick) }
+    private fun choiceRow(title: String, detail: String?, onClick: () -> Unit) { choiceRowView(title, detail, onClick) }
 
-    private fun switchRow(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    private fun switchRow(title: String, detail: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
         val p = UvPalette.from(this)
         val sw = SwitchCompat(this).apply {
             isChecked = checked

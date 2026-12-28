@@ -27,8 +27,7 @@ object SharingSetup {
         AlertDialog.Builder(activity)
             .setTitle("Let ${device.name} browse this phone?")
             .setMessage(
-                "${device.name} will be able to open and copy your files while both phones are on the same Wi-Fi. " +
-                    "It can only look and copy: changing, renaming or deleting stays off until you allow it for that device. A notification shows while this is on, and you can turn it off any time in Settings."
+                "${device.name} will be able to open and copy your files on the same Wi-Fi. It can't change or delete anything unless you allow that for this device."
             )
             .setNegativeButton("Not now") { _, _ -> onDone() }
             .setPositiveButton("Allow") { _, _ -> turnOn(activity, services, onDone) }
@@ -44,8 +43,7 @@ object SharingSetup {
         AlertDialog.Builder(activity)
             .setTitle("Allow ${device.name} to browse this phone?")
             .setMessage(
-                "${device.name} is trying to open your files. If you allow it, it can open and copy them while both devices are on the same Wi-Fi. " +
-                    "It can only look and copy: changing, renaming or deleting stays off until you allow it for that device. This turns on \"Make this device available\"; you can turn it off any time in Settings."
+                "${device.name} wants to open and copy your files on the same Wi-Fi. It can't change or delete anything unless you allow that for this device."
             )
             .setNegativeButton("Not now") { _, _ -> services.inBackground { services.ensureHub().declineShareRequest() }; onDone() }
             .setPositiveButton("Allow") { _, _ -> turnOn(activity, services, onDone) }
@@ -60,8 +58,7 @@ object SharingSetup {
         AlertDialog.Builder(activity)
             .setTitle("Allow ${device.name} to change files here?")
             .setMessage(
-                "${device.name} is trying to add, rename, move or delete files on this phone. If you allow it, it can do that for as long as you leave it on. " +
-                    "What it deletes goes to Recently deleted here first. You can stop it any time: Settings, Devices, tap ${device.name}, Stop allowing changes."
+                "${device.name} wants to add, rename, move or delete files on this phone. Deleted files go to Recently deleted first. You can stop this in Settings, Devices."
             )
             .setNegativeButton("Not now") { _, _ -> services.inBackground { services.ensureHub().declineChangeRequest() }; onDone() }
             .setPositiveButton("Allow") { _, _ -> services.inBackground { services.ensureHub().setMayChange(device.deviceId, true) }; onDone() }

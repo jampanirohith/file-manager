@@ -98,6 +98,11 @@ class DocumentViewerActivity : AppCompatActivity() {
         Thread({ load() }, "uv-document-load").start()
     }
 
+    override fun onResume() {
+        super.onResume()
+        ApkInstaller.resumePending(this) { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+    }
+
     private fun openWithOther() =
         ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName))
 
@@ -222,7 +227,7 @@ class DocumentViewerActivity : AppCompatActivity() {
         loadedKind = Kind.TEXT
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (banner) {
-            val note = "Simplified text view: layout, images, charts and formatting aren't shown." + (extraNote?.let { " $it" } ?: "")
+            val note = "Text only: layout and images are not shown." + (extraNote?.let { " $it" } ?: "")
             column.addView(TextView(this).apply {
                 this.text = note
                 textSize = 12.5f
@@ -280,7 +285,7 @@ class DocumentViewerActivity : AppCompatActivity() {
         sheetNames = list.map { it.name }
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         column.addView(TextView(this).apply {
-            text = "Text-only view: cell values as stored. Formulas show their last saved result; dates may appear as numbers."
+            text = "Text only: formulas show their last saved result."
             textSize = 12.5f
             setTextColor(ViewerUtils.SECONDARY)
             background = ViewerUi.glassBackground(this@DocumentViewerActivity, 14)
@@ -364,8 +369,12 @@ class DocumentViewerActivity : AppCompatActivity() {
             setTextColor(ViewerUtils.SECONDARY)
             setTextIsSelectable(true)
         }, LinearLayout.LayoutParams(-1, -2))
-        column.addView(ViewerUi.pillButton(this, "Open with another app", primary = true) { openWithOther() },
-            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(28) })
+        if (ext == "apk") {
+            column.addView(ViewerUi.pillButton(this, "Install", primary = true) { ApkInstaller.openUri(this, uri, fileName) { msg -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } },
+                LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(28) })
+        }
+        column.addView(ViewerUi.pillButton(this, "Open with another app", primary = ext != "apk") { openWithOther() },
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(if (ext == "apk") 12 else 28) })
         if (zipBased) {
             column.addView(ViewerUi.pillButton(this, "Browse contents", primary = false) { browseContents() },
                 LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(12) })
@@ -383,7 +392,7 @@ class DocumentViewerActivity : AppCompatActivity() {
         "xls", "xlt" -> "Excel 97–2003 workbook" to "This older binary format can't be read here. Save it as XLSX or ODS and it will open as a full spreadsheet."
         "ppt", "pps" -> "PowerPoint 97–2003 presentation" to "This older binary format can't be read here. Save it as PPTX or ODP and it will open as slides."
         "epub" -> "EPUB book" to "Reading EPUB books isn't supported yet. You can browse the files inside it or open it in a reading app."
-        "apk" -> "Android package" to "Shown as an archive only. It is never installed or run from here."
+        "apk" -> "Android package" to "An app package. Install opens Android's own installer; nothing is run from here."
         "jar", "aar", "war" -> "Java archive" to "Shown as an archive only. Nothing inside is run."
         "rar", "tar", "gz", "tgz", "bz2", "xz", "zst" -> "Archive" to "This archive format isn't supported in this build. ZIP, 7z and CBZ archives can be browsed."
         "cbr", "cb7" -> "Comic archive" to "Only CBZ (ZIP-based) comics can be read here."

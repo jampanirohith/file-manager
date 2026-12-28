@@ -15,8 +15,7 @@ object CommonSetup {
         AlertDialog.Builder(activity)
             .setTitle("Share Common Storage with ${device.name}?")
             .setMessage(
-                "Files kept in Common Storage on one phone are copied to the other and stay available offline on both. " +
-                    "Deleted files wait 30 days in Recently deleted. You can change this any time in Settings."
+                "Files in Common Storage are kept in sync on both devices and stay available offline."
             )
             .setNegativeButton("Not now") { _, _ ->
                 services.inBackground { services.ensureHub().setCommonStorage(device.deviceId, false) }
@@ -46,7 +45,7 @@ object CommonSetup {
         val sdk = Build.VERSION.SDK_INT
         AlertDialog.Builder(activity)
             .setTitle("Common Storage needs access to all files")
-            .setMessage("Its copy is kept in a hidden folder on this phone's storage, so it survives clearing the app's data and is there offline. Allow access to all files to start it.")
+            .setMessage("Allow access to all files to keep Common Storage on this phone.")
             .setNegativeButton("Not now", null)
             .setPositiveButton("Open settings") { _, _ ->
                 if (AccessPolicy.needsAllFilesPage(sdk)) AccessFlow.openAllFilesPage(activity)

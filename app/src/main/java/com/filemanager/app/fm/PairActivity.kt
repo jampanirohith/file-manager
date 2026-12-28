@@ -111,7 +111,7 @@ class PairActivity : AppCompatActivity() {
         countdown = TextView(this).apply { textSize = 13.5f; setTextColor(p.secondary); gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(4)) }
         showPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            addView(note("On the other phone open File Manager, then Add a device, then Scan or type. Keep this screen open."))
+            addView(note("On the other phone: Add device, then Scan. Keep this screen open."))
             addView(qrCard, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(18) })
             addView(TextView(this@PairActivity).apply { text = "No camera? Type this code instead"; textSize = 13f; setTextColor(p.secondary); gravity = Gravity.CENTER; setPadding(0, dp(16), 0, 0) })
             addView(typed, LinearLayout.LayoutParams(-1, -2))
@@ -127,7 +127,7 @@ class PairActivity : AppCompatActivity() {
         }
         scanPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            addView(note("Open Add a device on the other phone and show its code, then scan it here."))
+            addView(note("Show the code on the other phone, then scan it here."))
             addView(ViewerUi.pillButton(this@PairActivity, "Scan QR code", true) { scan() }, LinearLayout.LayoutParams(-2, dp(48)).apply { topMargin = dp(20) })
             addView(TextView(this@PairActivity).apply { text = "Or type the code"; textSize = 13f; setTextColor(p.secondary); setPadding(0, dp(26), 0, dp(4)) }, LinearLayout.LayoutParams(-1, -2))
             addView(input, LinearLayout.LayoutParams(-1, -2))

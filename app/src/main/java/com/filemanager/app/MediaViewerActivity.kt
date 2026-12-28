@@ -34,6 +34,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.filemanager.app.fm.AppServices
 import com.google.common.util.concurrent.ListenableFuture
 import kotlin.math.abs
 
@@ -53,6 +54,10 @@ class MediaViewerActivity : AppCompatActivity() {
     private lateinit var content: FrameLayout
     private lateinit var uri: Uri
     private lateinit var fileName: String
+    /** The songs of a playlist or a shared group, in order, and where in them this window started (one song when there is no group). */
+    private var queueUris: List<Uri> = emptyList()
+    private var queueStart = 0
+    private var playlistName: String? = null
     private var seekBar: SeekBar? = null
     private var positionLabel: TextView? = null
     private var durationLabel: TextView? = null
@@ -83,6 +88,8 @@ class MediaViewerActivity : AppCompatActivity() {
         ViewerUi.installFinishOnBack(this)
         uri = ViewerUtils.incomingUri(intent) ?: run { finish(); return }
         fileName = FileTypeDetector.getFileName(this, uri) ?: "Audio"
+        ViewerRouter.collectionOf(intent).let { (group, at) -> if (group.size > 1) { queueUris = group; queueStart = at; uri = group[at] } }
+        playlistName = intent.getStringExtra(com.filemanager.app.playlist.PlaylistPlayer.EXTRA_PLAYLIST_NAME)
 
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -96,16 +103,16 @@ class MediaViewerActivity : AppCompatActivity() {
             this, fileName, true,
             subtitle = ViewerUtils.subtitleFor(this, uri, fileName),
             onBack = { BackPolicy.up(this) },
-            onShare = { ViewerUtils.share(this, uri, fileName) },
-            onInfo = { ViewerUtils.showFileInfo(this, uri, trackDetails()) },
-            onOpenWith = { ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName)) },
-            onSaveToDownloads = { ViewerUtils.saveToDownloads(this, uri, fileName) },
+            onShare = { ViewerUtils.share(this, nowUri(), nowName()) },
+            onInfo = { ViewerUtils.showFileInfo(this, nowUri(), trackDetails()) },
+            onOpenWith = { ViewerUtils.openWithAnotherApp(this, nowUri(), FileTypeDetector.mimeForName(nowName())) },
+            onSaveToDownloads = { ViewerUtils.saveToDownloads(this, nowUri(), nowName()) },
             // Evaluated each time the menu opens, so the speed row always shows the speed in effect.
             menuProvider = {
                 listOf(
-                    MenuAction("queue_add", "Add files to queue", R.drawable.ic_queue_add) { queuePicker.launch(arrayOf("audio/*")) },
                     MenuAction("speed", "Playback speed", R.drawable.ic_speed, subtitle = formatSpeed(controller?.playbackParameters?.speed ?: 1f)) { showSpeedDialog() },
                     MenuAction("sleep", "Sleep timer", R.drawable.ic_timer) { showSleepDialog() },
+                    MenuAction("more", "More…", R.drawable.ic_more) { showMore() },
                     MenuAction("stop", "Stop playback", R.drawable.ic_pause, destructive = true) { controller?.stop() }
                 )
             }
@@ -249,7 +256,16 @@ class MediaViewerActivity : AppCompatActivity() {
                 controller = connected
                 connected.addListener(playerListener)
                 val existing = connected.currentMediaItem?.localConfiguration?.uri
-                if (existing != uri) {
+                if (queueUris.size > 1) {
+                    // A playlist: this window hands the whole list to the player, starting at the chosen song. Coming back to a window whose
+                    // list is already playing leaves it alone.
+                    if (!sameQueue(connected)) {
+                        val resumeAt = ViewerStateStore.mediaPosition(this, queueUris[queueStart])
+                        connected.setMediaItems(queueUris.map { MediaItem.fromUri(it) }, queueStart, resumeAt)
+                        connected.prepare()
+                        connected.play()
+                    }
+                } else if (existing != uri) {
                     // Another song may be playing from another window; this one takes over the session.
                     val resumeAt = ViewerStateStore.mediaPosition(this, uri)
                     connected.setMediaItem(MediaItem.fromUri(uri), resumeAt)
@@ -270,6 +286,59 @@ class MediaViewerActivity : AppCompatActivity() {
                 )
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun sameQueue(c: MediaController): Boolean {
+        if (c.mediaItemCount != queueUris.size) return false
+        for (i in queueUris.indices) if (c.getMediaItemAt(i).localConfiguration?.uri != queueUris[i]) return false
+        return true
+    }
+
+    /** The song that is playing now (or the one this window was opened with, before the player answers). */
+    private fun nowUri(): Uri = controller?.currentMediaItem?.localConfiguration?.uri ?: uri
+    private fun nowName(): String = FileTypeDetector.getFileName(this, nowUri()) ?: fileName
+
+    /** More: the queue (jump to a song) and playlists (save the queue, open the Playlists screen). */
+    private fun showMore() {
+        val c = controller
+        val count = c?.mediaItemCount ?: 0
+        ViewerUi.showOptionsDialog(
+            this, "More",
+            listOf(
+                ViewerUi.OptionRow("Queue", if (count > 1) "$count songs" else null, R.drawable.ic_list) { showQueue() },
+                ViewerUi.OptionRow("Add files to queue", null, R.drawable.ic_queue_add) { queuePicker.launch(arrayOf("audio/*")) },
+                ViewerUi.OptionRow("Save the queue as a playlist", if (count > 0) "$count songs" else null, R.drawable.ic_queue_add) { saveQueue() },
+                ViewerUi.OptionRow("Playlists", null, R.drawable.ic_music) { startActivity(Intent(this, com.filemanager.app.playlist.PlaylistsActivity::class.java)) }
+            )
+        )
+    }
+
+    private fun queueItems(): List<Pair<Uri, String>> {
+        val c = controller ?: return emptyList()
+        return (0 until c.mediaItemCount).mapNotNull { i ->
+            val item = c.getMediaItemAt(i)
+            val u = item.localConfiguration?.uri ?: return@mapNotNull null
+            u to ((item.mediaMetadata.title?.toString()) ?: FileTypeDetector.getFileName(this, u) ?: "Song ${i + 1}")
+        }
+    }
+
+    private fun showQueue() {
+        val c = controller ?: return
+        val items = queueItems()
+        if (items.isEmpty()) return
+        ViewerUi.showChoiceDialog(this, "Queue", items.map { ViewerUi.ChoiceOption(it.second, R.drawable.ic_music) }, c.currentMediaItemIndex) { i ->
+            c.seekToDefaultPosition(i); c.play()
+        }
+    }
+
+    private fun saveQueue() {
+        val items = queueItems()
+        if (items.isEmpty()) { Toast.makeText(this, "Nothing is playing", Toast.LENGTH_SHORT).show(); return }
+        com.filemanager.app.playlist.PlaylistDialogs.askName(this, playlistName ?: "My music") { name ->
+            val entries = items.map { (u, title) -> com.filemanager.app.playlist.PlaylistEntry(u.toString(), title) }
+            AppServices.get(this).playlists.put(com.filemanager.app.playlist.Playlist(java.util.UUID.randomUUID().toString(), name, com.filemanager.app.playlist.MediaKind.AUDIO, entries))
+            Toast.makeText(this, "Saved the playlist \"$name\"", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private val playerListener = object : Player.Listener {
@@ -319,7 +388,7 @@ class MediaViewerActivity : AppCompatActivity() {
     private fun updateMetadata() {
         val metadata = controller?.mediaMetadata ?: return
         titleView?.text = metadata.title ?: fileName
-        artistView?.text = listOfNotNull(metadata.artist, metadata.albumTitle).joinToString(" • ")
+        artistView?.text = listOfNotNull(metadata.artist, metadata.albumTitle).joinToString(" • ").ifEmpty { playlistName.orEmpty() }
         val art = metadata.artworkData
         val bitmap = if (art != null) BitmapFactory.decodeByteArray(art, 0, art.size) else null
         val view = artView ?: return

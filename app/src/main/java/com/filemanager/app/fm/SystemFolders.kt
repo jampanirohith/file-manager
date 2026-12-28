@@ -20,21 +20,16 @@ object SystemFolders {
             activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR))
             true
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(activity, "No Files app on this phone can open it. Open your Files app and go to Android, then data.", Toast.LENGTH_LONG).show(); false
+            Toast.makeText(activity, "No Files app can open it", Toast.LENGTH_LONG).show(); false
         } catch (_: SecurityException) {
-            Toast.makeText(activity, "Your Files app refused. Open it yourself and go to Android, then data.", Toast.LENGTH_LONG).show(); false
+            Toast.makeText(activity, "Your Files app refused", Toast.LENGTH_LONG).show(); false
         }
     }
 
     fun explain(activity: Activity, path: String) {
         FmDialogs.notice(
-            activity, "Why Android/data is empty here",
-            "Since Android 11 the system blocks the Android/data and Android/obb folders for every app that is not the phone's own Files app, " +
-                "even one with \"All files access\". It is a rule of Android, not a missing setting, so no permission this app could ask for opens them.\n\n" +
-                "What works:\n" +
-                "• The phone's own Files app (the button here asks it to open the folder; some phones open the storage root instead).\n" +
-                "• A computer: with USB set to File transfer, many phones still list these folders over the cable.\n" +
-                "• Shizuku or root: apps that use them can read these folders. File Manager does not include either, and no setting here turns them on.",
+            activity, "Why this folder is blocked",
+            "Since Android 11, Android blocks the Android/data and Android/obb folders for every app except the phone's own Files app, even with All files access. Open them with that app, or from a computer over USB.",
             "Open in system Files", onAction = { openInSystemFiles(activity, path) }
         )
     }

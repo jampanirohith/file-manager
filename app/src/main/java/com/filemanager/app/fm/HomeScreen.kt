@@ -61,6 +61,8 @@ class HomeScreen(
         fun openSearch()
         fun openSettings()
         fun openTrash()
+        fun openAnalyzer()
+        fun openPlaylists()
         fun requestAccess()
         /** The one "Add storage" button: Google Drive, another device. */
         fun addStorage()
@@ -145,6 +147,26 @@ class HomeScreen(
         addView(trashCount, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
         addView(ImageView(activity).apply { setImageDrawable(ViewerUi.icon(activity, R.drawable.ic_chevron_right, p.tertiary)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(dp(24), dp(24)))
     }
+    private val analyzerRow = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = ViewerUi.ripple(activity, ViewerUi.glass(activity, RADIUS, ViewerUi.Glass.PANEL), RADIUS)
+        setPadding(dp(16), 0, dp(12), 0)
+        isClickable = true; isFocusable = true
+        setOnClickListener { host.openAnalyzer() }
+        addView(TextView(activity).apply { text = "Storage analyzer"; textSize = 15f; setTextColor(p.foreground) })
+        addView(TextView(activity).apply { text = "What takes the space, clear caches"; textSize = 13.5f; setTextColor(p.secondary); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        addView(ImageView(activity).apply { setImageDrawable(ViewerUi.icon(activity, R.drawable.ic_chevron_right, p.tertiary)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(dp(24), dp(24)))
+    }
+    private val playlistsRow = LinearLayout(activity).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = ViewerUi.ripple(activity, ViewerUi.glass(activity, RADIUS, ViewerUi.Glass.PANEL), RADIUS)
+        setPadding(dp(16), 0, dp(12), 0)
+        isClickable = true; isFocusable = true
+        setOnClickListener { host.openPlaylists() }
+        addView(TextView(activity).apply { text = "Playlists"; textSize = 15f; setTextColor(p.foreground) })
+        addView(TextView(activity).apply { text = "Music and videos, from a folder or files"; textSize = 13.5f; setTextColor(p.secondary); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        addView(ImageView(activity).apply { setImageDrawable(ViewerUi.icon(activity, R.drawable.ic_chevron_right, p.tertiary)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(dp(24), dp(24)))
+    }
     /** Holds the storage cards, the categories and Recently deleted: one column on a phone, two panes side by side on a wide window (see [arrange]). */
     private val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val content = LinearLayout(activity).apply {
@@ -185,7 +207,7 @@ class HomeScreen(
 
     /** Puts the four blocks of Home where the current window class wants them. */
     private fun arrange() {
-        for (v in listOf<View>(storageBox, accessBanner, categoryBox, trashRow)) (v.parent as? ViewGroup)?.removeView(v)
+        for (v in listOf<View>(storageBox, accessBanner, categoryBox, playlistsRow, analyzerRow, trashRow)) (v.parent as? ViewGroup)?.removeView(v)
         body.removeAllViews()
         val g = dp(GUTTER)
         if (size == Size.EXPANDED) {
@@ -196,6 +218,8 @@ class HomeScreen(
             left.addView(storageBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, 0, g / 2, 0) })
             right.addView(accessBanner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g / 2, 0, g, dp(GAP)) })
             right.addView(categoryBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g / 2, 0, g, 0) })
+            right.addView(playlistsRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g / 2, dp(GAP), g, 0) })
+            right.addView(analyzerRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g / 2, dp(GAP), g, 0) })
             right.addView(trashRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g / 2, dp(GAP), g, 0) })
             body.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
             body.addView(right, LinearLayout.LayoutParams(0, -2, 1f))
@@ -204,6 +228,8 @@ class HomeScreen(
             body.addView(storageBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, 0, g, 0) })
             body.addView(accessBanner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, dp(GAP + 4), g, 0) })
             body.addView(categoryBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, dp(SECTION), g, 0) })
+            body.addView(playlistsRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g, dp(GAP), g, 0) })
+            body.addView(analyzerRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g, dp(GAP), g, 0) })
             body.addView(trashRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g, dp(GAP), g, 0) })
         }
     }
@@ -312,7 +338,7 @@ class HomeScreen(
             textSize = 16f; setTextColor(p.foreground); typeface = com.filemanager.app.UvFont.medium
         })
         accessBanner.addView(TextView(activity).apply {
-            text = "Documents, downloads and other folders need access to all files. You decide, and you can change it any time in Settings."
+            text = "Allow all files access to see documents, downloads and other folders."
             textSize = 13.5f; setTextColor(p.secondary); setPadding(0, dp(4), 0, dp(2))
         })
         accessBanner.addView(ViewerUi.textButton(activity, "Allow") { host.requestAccess() }, LinearLayout.LayoutParams(-2, dp(44)).apply { gravity = Gravity.END })

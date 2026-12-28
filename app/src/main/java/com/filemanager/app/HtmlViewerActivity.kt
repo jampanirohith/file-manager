@@ -141,7 +141,7 @@ class HtmlViewerActivity : AppCompatActivity() {
     private fun pageMenu(): List<MenuAction> = buildList {
         add(MenuAction("source", if (sourceMode) "Show rendered page" else "Show page source", if (sourceMode) R.drawable.ic_doc else R.drawable.ic_code) { toggleSource() })
         add(MenuAction("reload", "Reload", R.drawable.ic_reload) { saveScroll(); render() })
-        add(MenuAction("page_options", "Page options", R.drawable.ic_settings, subtitle = "Scripts, online resources, folder") { showPageOptions() })
+        add(MenuAction("page_options", "Page options", R.drawable.ic_settings) { showPageOptions() })
         add(MenuAction("diagnostics", "Page diagnostics", R.drawable.ic_list,
             subtitle = if (diagnostics.isEmpty()) "Nothing to report" else "${diagnostics.size} notes") { showDiagnostics() })
     }
@@ -232,7 +232,7 @@ class HtmlViewerActivity : AppCompatActivity() {
         } else {
             s.javaScriptEnabled = interactive
             s.domStorageEnabled = interactive
-            // Rendered pages keep the colours they were authored with; only the chrome around them is black.
+            // A rendered page keeps the white canvas web pages are authored for; the toolbar and bars around it follow the theme.
             webView.setBackgroundColor(Color.WHITE)
             webView.loadUrl(pageUrl())
         }
@@ -343,10 +343,7 @@ class HtmlViewerActivity : AppCompatActivity() {
 
     private fun showFolderDialog() {
         val current = folder
-        val message = "Pages that use CSS, scripts, images or other pages stored next to them need access to that folder. " +
-            "Choose the folder that contains this file (or one above it).\n\n" +
-            "The viewer can then read only inside that folder, only for this page, and never changes anything in it. " +
-            "This is separate from storage access: nothing else on the device becomes readable." +
+        val message = "Pick the folder that holds this page's styles, images and scripts. Only that folder is read, and nothing in it is changed." +
             (if (current != null) "\n\nCurrent folder: ${current.displayName}" else "")
         val b = AlertDialog.Builder(this).setTitle("Local files folder").setMessage(message)
             .setPositiveButton(if (current != null) "Choose another" else "Choose folder") { _, _ ->
@@ -466,9 +463,7 @@ class HtmlViewerActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Run this page's JavaScript?")
             .setMessage(
-                "Interactive mode lets the page's scripts run so checklists, buttons and forms work.\n\n" +
-                    "The page cannot read other files on your device and has no connection to this app. " +
-                    "Online resources stay blocked unless you allow them. Only turn this on for files you trust."
+                "Scripts on the page will run. The page cannot read other files on your phone. Only turn this on for pages you trust."
             )
             .setPositiveButton("Turn on") { _, _ ->
                 interactive = true
@@ -489,7 +484,7 @@ class HtmlViewerActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Allow online resources?")
-            .setMessage("Images, styles and (in interactive mode) scripts from the internet will load for this session. The page may contact other servers.")
+            .setMessage("The page may load images, styles and scripts from the internet for this session.")
             .setPositiveButton("Allow") { _, _ -> allowNetwork = true; render() }
             .setNegativeButton("Cancel", null)
             .show()

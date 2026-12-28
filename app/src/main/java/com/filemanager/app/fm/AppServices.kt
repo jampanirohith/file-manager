@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Build
@@ -54,7 +55,46 @@ class AppServices private constructor(val app: Application) {
     val main = Handler(Looper.getMainLooper())
     val settings = FmSettings(PrefsStore(app.getSharedPreferences("file_manager", Context.MODE_PRIVATE)))
     val registry = StorageRegistry()
-    val transfers = TransferManager(Executors.newSingleThreadExecutor(SafeThreads.factory("uv-transfers"))) { run -> main.post(run) }
+    /** The private vault: its encrypted files live in filesDir/vault; the copies decrypted for a viewer in cacheDir/vault-open (wiped when it locks). */
+    val vault = com.filemanager.app.vault.VaultSession(com.filemanager.app.vault.VaultStore(File(app.filesDir, "vault")), File(app.cacheDir, "vault-open"))
+    private val vaultProvider = com.filemanager.app.vault.VaultProvider(vault)
+    /** Saved audio and video playlists. */
+    val playlists = com.filemanager.app.playlist.PlaylistStore(File(app.filesDir, "playlists.bin"))
+    val vaultAutoLock = com.filemanager.app.vault.VaultAutoLock({ vault.lock() }, { settings.vaultLockAfter.ms }, schedule = { ms, action ->
+        val run = Runnable { action() }
+        main.postDelayed(run, ms)
+        ({ main.removeCallbacks(run) })
+    })
+
+    /** Shows the vault among the storages (once it exists). */
+    fun registerVault() { if (vault.exists()) registry.register(vaultProvider) }
+
+    /** Removes the vault from the storages and forgets it: its keys, names and files are deleted. */
+    fun deleteVault() {
+        vault.lock()
+        registry.unregister(com.filemanager.app.vault.VaultProvider.ID)
+        vault.store.destroy()
+        com.filemanager.app.vault.VaultDeviceKey.delete()
+    }
+
+    init {
+        // Decrypted copies never outlive the vault being open: a new process starts locked, so whatever an earlier run left is removed.
+        try { File(app.cacheDir, "vault-open").deleteRecursively() } catch (_: Exception) { }
+        registerVault()
+        // Screens are counted together (the list and the viewers it opens are one visit), so the vault locks when the app is left, not between screens.
+        app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: android.app.Activity) { vaultAutoLock.screenStarted() }
+            override fun onActivityStopped(activity: android.app.Activity) { vaultAutoLock.screenStopped() }
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityResumed(activity: android.app.Activity) {}
+            override fun onActivityPaused(activity: android.app.Activity) {}
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: android.app.Activity) {}
+        })
+    }
+    /** Tells a copy that lost its connection when the network is back (see [com.filemanager.app.storage.ResumableInput]). */
+    val network = ConnectivityWait(app)
+    val transfers = TransferManager(Executors.newSingleThreadExecutor(SafeThreads.factory("uv-transfers")), network) { run -> main.post(run) }
     val thumbs = ThumbLoader(app) { registry.get(it) }
     /** Folder listings of paired devices and Drive as they were last seen, so those folders can still be browsed when the location is out of reach. */
     /** Hands videos and songs of other phones and of Drive to the players as local addresses (see StreamOpen). */
@@ -139,7 +179,7 @@ class AppServices private constructor(val app: Application) {
     init { syncTimer.scheduleWithFixedDelay({ autoSync() }, 30, 45, TimeUnit.SECONDS) }
     @Volatile var directory: NsdDirectory? = null
         private set
-    val drive = DriveAccounts(app, registry, hubPrefs) { settings.syncOnMobileData }
+    val drive = DriveAccounts(app, registry, hubPrefs, network) { settings.syncOnMobileData }
 
     // Google accounts come back as soon as the app starts. They used to be restored only after the device hub (and its Keystore key)
     // was ready, so a problem there silently took Google Drive down with it.
@@ -193,7 +233,7 @@ class AppServices private constructor(val app: Application) {
         val phone = volumes.firstOrNull { it.primary } ?: return null
         if (AccessProbe.mode(app) != AccessMode.FULL) return null
         val engine = CommonEngine(
-            File(phone.dir, ".UniversalFiles/CommonStorage"), TrashStore(phone.dir), selfId, Build.MODEL,
+            File(com.filemanager.app.storage.LocalStorageProvider.internalDir(phone.dir), "CommonStorage"), TrashStore(phone.dir), selfId, Build.MODEL,
             FileMetaStore(File(app.filesDir, "commonstorage/meta.tsv").apply { parentFile?.mkdirs() })
         )
         val provider = CommonStorageProvider(engine, { trust.all().filter { it.commonStorage }.map { it.deviceId }.toSet() }, onChanged = { syncSoon() })
@@ -205,7 +245,10 @@ class AppServices private constructor(val app: Application) {
         val hub = ensureHub()
         hub.commonEnabled = false
         hub.forgetCommon()
-        volumes.firstOrNull { it.primary }?.let { File(it.dir, ".UniversalFiles/CommonStorage").deleteRecursively() }
+        volumes.firstOrNull { it.primary }?.let {
+            File(com.filemanager.app.storage.LocalStorageProvider.internalDir(it.dir), "CommonStorage").deleteRecursively()
+            File(File(it.dir, com.filemanager.app.storage.LocalStorageProvider.LEGACY_INTERNAL_DIR), "CommonStorage").deleteRecursively()
+        }
         File(app.filesDir, "commonstorage").deleteRecursively()
     }
 

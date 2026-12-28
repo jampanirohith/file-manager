@@ -112,9 +112,9 @@ class ModelViewerActivity : AppCompatActivity() {
                 sizeBytes = size
                 format = kind
                 when {
-                    head == null -> showProblem("Couldn't read this file", "The file may have been moved or deleted, or it is no longer shared with this app.")
-                    kind == null -> showProblem("Not a 3D model this viewer can open", "Supported: GLB, glTF, OBJ, STL, PLY, DAE, 3MF and FBX.")
-                    size != null && size > Model3dLogic.MAX_BYTES -> showProblem("This model is too large", "It is ${ViewerUtils.formatSize(size)}. Models up to ${Model3dLogic.MAX_BYTES / (1024 * 1024)} MB open here; try another app for this one.")
+                    head == null -> showProblem("Couldn't read this file", "The file may have been moved or deleted.")
+                    kind == null -> showProblem("Not a supported 3D model", "Supported: GLB, glTF, OBJ, STL, PLY, DAE, 3MF and FBX.")
+                    size != null && size > Model3dLogic.MAX_BYTES -> showProblem("This model is too large", "${ViewerUtils.formatSize(size)}. Up to ${Model3dLogic.MAX_BYTES / (1024 * 1024)} MB can be opened.")
                     else -> load(kind)
                 }
             }
@@ -238,10 +238,10 @@ class ModelViewerActivity : AppCompatActivity() {
                 val title = when (code) {
                     "webgl", "context" -> "3D can't be shown here"
                     "read" -> "Couldn't read this file"
-                    "type" -> "Not a 3D model this viewer can open"
+                    "type" -> "Not a supported 3D model"
                     else -> "This file can't be opened as a 3D model"
                 }
-                showProblem(title, text.ifBlank { "The file may be damaged, or use a feature this viewer doesn't have." })
+                showProblem(title, text.ifBlank { "The file may be damaged." })
             }
             "missing" -> Regex("\"what\":\"([^\"]*)\"").find(line.payload)?.groupValues?.get(1)?.let { missing += it.take(80) }
         }
@@ -264,8 +264,7 @@ class ModelViewerActivity : AppCompatActivity() {
         add(MenuAction("reset", "Reset view", R.drawable.ic_reload, MenuGroup.VIEWER) { run("fm3d.resetView()") })
         add(MenuAction("rotate", if (autoRotate) "Stop turning" else "Turn automatically", R.drawable.ic_rotate, MenuGroup.VIEWER) { autoRotate = !autoRotate; run("fm3d.setAutoRotate($autoRotate)") })
         add(MenuAction("wire", if (wireframe) "Show solid" else "Show wireframe", R.drawable.ic_cube, MenuGroup.VIEWER) { wireframe = !wireframe; run("fm3d.setWireframe($wireframe)") })
-        add(MenuAction("up", if (zUp) "Treat Y as up" else "Treat Z as up", R.drawable.ic_sort_arrows, MenuGroup.VIEWER,
-            subtitle = "If the model lies on its side") { zUp = !zUp; run("fm3d.setZUp($zUp)") })
+        add(MenuAction("up", if (zUp) "Treat Y as up" else "Treat Z as up", R.drawable.ic_sort_arrows, MenuGroup.VIEWER) { zUp = !zUp; run("fm3d.setZUp($zUp)") })
         if ((facts?.animations ?: 0) > 0) add(MenuAction("anim", if (animate) "Pause animation" else "Play animation", if (animate) R.drawable.ic_pause else R.drawable.ic_play, MenuGroup.VIEWER) { animate = !animate; run("fm3d.setAnimation($animate)") })
         add(MenuAction("grid", if (gridOn) "Hide floor grid" else "Show floor grid", R.drawable.ic_grid, MenuGroup.APPEARANCE) { gridOn = !gridOn; ViewerStateStore.saveModel3dGrid(this@ModelViewerActivity, gridOn); run("fm3d.setGrid($gridOn)") })
         add(MenuAction("bg", "Background", R.drawable.ic_aspect, MenuGroup.APPEARANCE, subtitle = background.replaceFirstChar { it.uppercase() }) { chooseBackground() })

@@ -63,8 +63,8 @@ object ViewerUtils {
     fun secondaryForeground(isDark: Boolean): Int = SECONDARY
 
     /** The app has one appearance and it is dark; kept so call sites read naturally. */
-    @Suppress("UNUSED_PARAMETER")
-    fun isDarkTheme(context: Context): Boolean = true
+    /** Whether [context] is drawn in the dark appearance (Settings, Appearance). */
+    fun isDarkTheme(context: Context): Boolean = UvPalette.isDark(context)
 
     /** Short label for the top bar subtitle, e.g. "PDF". */
     fun kindLabel(fileName: String): String {

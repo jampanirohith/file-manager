@@ -32,7 +32,7 @@ enum class SyncState { NONE, PENDING, SYNCING, SYNCED, CONFLICT, PAUSED }
 /** Whether the bytes of an item are on this device. */
 enum class OfflineState { LOCAL, CACHED, PINNED, REMOTE_ONLY, PARTIAL }
 
-enum class LocationKind { PHONE, REMOVABLE, COMMON, DRIVE, DEVICE }
+enum class LocationKind { PHONE, REMOVABLE, COMMON, DRIVE, DEVICE, VAULT }
 
 /** One file or folder, whichever provider it comes from. [itemId] is meaningful only to that provider. */
 data class StorageItem(

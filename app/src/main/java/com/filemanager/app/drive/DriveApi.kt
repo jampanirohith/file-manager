@@ -1,5 +1,6 @@
 package com.filemanager.app.drive
 
+import com.filemanager.app.storage.NetworkWait
 import com.filemanager.app.storage.StorageException
 import java.io.File
 import java.io.FilterInputStream
@@ -52,7 +53,12 @@ class DriveApi(
     private val maxAttempts: Int = 5,
     private val chunkSize: Int = 8 * 1024 * 1024,
     /** Called before a download or upload starts; throws to refuse (for example: mobile data is off for transfers). */
-    private val transferGate: () -> Unit = {}
+    private val transferGate: () -> Unit = {},
+    /** Waits for the network when an upload loses its connection: the upload continues where Drive says it stopped instead of failing. */
+    private val network: NetworkWait = NetworkWait.NONE,
+    /** How long one upload may stay interrupted before it gives up. */
+    private val patienceMs: Long = 20L * 60_000L,
+    private val clock: () -> Long = System::currentTimeMillis
 ) {
     init { require(chunkSize % (256 * 1024) == 0) { "Upload chunks must be a multiple of 256 KiB" } }
 
@@ -223,7 +229,11 @@ class DriveApi(
 
     // ---- Resumable upload --------------------------------------------------------------------------------
 
-    /** Uploads [source] as [name] in [parentId] (or as a new version of [replaceId]). Chunks are retried; a broken connection resumes where Drive says it stopped. */
+    /**
+     * Uploads [source] as [name] in [parentId] (or as a new version of [replaceId]). Chunks are retried; when the connection breaks the
+     * upload waits for the network (up to [patienceMs]) and then asks Drive how much it already has, so a long upload continues from
+     * there instead of starting again and a short loss of signal never fails it.
+     */
     fun upload(parentId: String, name: String, mime: String, source: File, modifiedAt: Long = 0L, replaceId: String? = null, progress: (Long) -> Unit = {}): DriveFile {
         transferGate()
         val total = source.length()
@@ -231,29 +241,49 @@ class DriveApi(
         meta["name"] = name
         if (replaceId == null) meta["parents"] = listOf(parentId)
         if (modifiedAt > 0) meta["modifiedTime"] = Instant.ofEpochMilli(modifiedAt).toString()
-        val init = send(
-            if (replaceId == null) "POST" else "PATCH",
-            baseUrl + "/upload/drive/v3/files" + (replaceId?.let { "/${enc(it)}" } ?: "") + "?uploadType=resumable&supportsAllDrives=true&fields=" + enc(FILE_FIELDS),
-            mapOf("Content-Type" to "application/json; charset=UTF-8", "X-Upload-Content-Type" to mime, "X-Upload-Content-Length" to total.toString()),
-            Json.write(meta).toByteArray()
-        )
-        val session = init.getHeaderField("Location") ?: run { init.disconnect(); throw StorageException(StorageException.Kind.IO, "Google Drive did not start the upload") }
-        init.disconnect()
+        // Starting a session creates nothing in Drive until the bytes arrive, so asking again after a lost connection is safe.
+        val session = patiently {
+            val init = send(
+                if (replaceId == null) "POST" else "PATCH",
+                baseUrl + "/upload/drive/v3/files" + (replaceId?.let { "/${enc(it)}" } ?: "") + "?uploadType=resumable&supportsAllDrives=true&fields=" + enc(FILE_FIELDS),
+                mapOf("Content-Type" to "application/json; charset=UTF-8", "X-Upload-Content-Type" to mime, "X-Upload-Content-Length" to total.toString()),
+                Json.write(meta).toByteArray()
+            )
+            val location = init.getHeaderField("Location")
+            init.disconnect()
+            location ?: throw StorageException(StorageException.Kind.IO, "Google Drive did not start the upload")
+        }
         RandomAccessFile(source, "r").use { raf ->
             var offset = 0L
-            var failures = 0
+            var failures = 0          // chunks that made no progress in a row (Drive answered, but did not take the bytes)
+            var interruptions = 0     // lost connections in a row
+            var since = 0L
+            var resync = false
             while (true) {
+                if (resync) {
+                    val at = try { resumePoint(session, total) } catch (e: StorageException) {
+                        if (e.kind != StorageException.Kind.OFFLINE) throw e
+                        if (since == 0L) since = clock()
+                        pause(++interruptions, since)
+                        continue
+                    } ?: throw StorageException(StorageException.Kind.IO, "Google Drive ended the upload. Try the copy again.")
+                    // The last chunk had arrived and only its answer was lost: the file is complete.
+                    at.finished?.let { progress(total); return it }
+                    offset = at.offset; resync = false
+                }
                 val len = minOf(chunkSize.toLong(), total - offset).toInt()
                 val buf = ByteArray(len).also { raf.seek(offset); raf.readFully(it) }
                 val range = if (total == 0L) "bytes */0" else "bytes $offset-${offset + len - 1}/$total"
                 val conn = try {
                     send("PUT", session, mapOf("Content-Range" to range, "Content-Type" to mime), buf, accept = setOf(308), retryNetwork = false)
                 } catch (e: StorageException) {
-                    if (e.kind != StorageException.Kind.OFFLINE || ++failures >= maxAttempts) throw e
-                    sleeper(backoff(failures))
-                    offset = resumePoint(session, total) ?: throw e
+                    if (e.kind != StorageException.Kind.OFFLINE) throw e
+                    if (since == 0L) since = clock()
+                    pause(++interruptions, since)
+                    resync = true
                     continue
                 }
+                interruptions = 0; since = 0L
                 if (conn.responseCode == 308) {
                     val next = nextOffset(conn.getHeaderField("Range")); conn.disconnect()
                     if (next <= offset) { if (++failures >= maxAttempts) throw StorageException(StorageException.Kind.IO, "Google Drive stopped accepting the upload") } else failures = 0
@@ -268,12 +298,37 @@ class DriveApi(
         }
     }
 
-    /** Asks Drive how much of an interrupted upload it has. Null when the session is gone. */
-    private fun resumePoint(session: String, total: Long): Long? = try {
-        val conn = send("PUT", session, mapOf("Content-Range" to "bytes */$total"), ByteArray(0), accept = setOf(308), retryNetwork = false)
-        val next = if (conn.responseCode == 308) nextOffset(conn.getHeaderField("Range")) else total
-        conn.disconnect(); next
-    } catch (_: StorageException) { null }
+    /** One pause after a lost connection: gives up after [patienceMs] in all, otherwise waits for the network and for the backoff. */
+    private fun pause(attempt: Int, since: Long) {
+        if (clock() - since > patienceMs) throw StorageException(StorageException.Kind.OFFLINE, "The connection to Google Drive was lost for too long. Try the copy again when you are back online.")
+        val left = (patienceMs - (clock() - since)).coerceAtLeast(0)
+        network.await(minOf(left, 60_000L), null)
+        sleeper(backoff(attempt))
+    }
+
+    /** Runs [action] and, when the connection is lost, waits for it and runs it again, for at most [patienceMs]. Only for actions that are safe to repeat. */
+    private fun <T> patiently(action: () -> T): T {
+        val since = clock()
+        var attempt = 0
+        while (true) {
+            try { return action() } catch (e: StorageException) {
+                if (e.kind != StorageException.Kind.OFFLINE) throw e
+                pause(++attempt, since)
+            }
+        }
+    }
+
+    private class Resume(val offset: Long, val finished: DriveFile? = null)
+
+    /** Asks Drive how much of an interrupted upload it has. Null when the session is gone; throws OFFLINE while Drive cannot be reached. */
+    private fun resumePoint(session: String, total: Long): Resume? {
+        val conn = send("PUT", session, mapOf("Content-Range" to "bytes */$total"), ByteArray(0), accept = setOf(308, 404, 410), retryNetwork = false)
+        return when (conn.responseCode) {
+            308 -> Resume(nextOffset(conn.getHeaderField("Range"))).also { conn.disconnect() }
+            404, 410 -> { conn.disconnect(); null }
+            else -> Resume(total, parse(readJson(conn)))
+        }
+    }
 
     private fun nextOffset(rangeHeader: String?): Long = rangeHeader?.substringAfter("-", "")?.toLongOrNull()?.plus(1) ?: 0L
 

@@ -28,6 +28,8 @@ class TransferService : Service() {
 
     private lateinit var services: AppServices
     private lateinit var manager: NotificationManager
+    private var cpuLock: android.os.PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private val listener = object : TransferManager.Listener {
         override fun onTransferChanged(status: TransferStatus) = refresh()
     }
@@ -54,13 +56,43 @@ class TransferService : Service() {
             // Android refused a foreground service right now. The job keeps running while the app lives; this service is not needed.
             stopSelf(); return START_NOT_STICKY
         }
+        holdLocks()
         refresh()
         return START_NOT_STICKY
+    }
+
+    /**
+     * A long copy over Wi-Fi was cut when the screen went off: the phone let the CPU sleep and the Wi-Fi radio drop to its power-saving
+     * mode. A CPU lock and a Wi-Fi lock are held while a job is queued or running and let go the moment it ends. (Android's Doze mode can
+     * still pause the network of an app that is not exempt from battery optimisation; Settings has a row that opens that screen.)
+     */
+    private fun holdLocks() {
+        try {
+            if (cpuLock == null) {
+                val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                cpuLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "FileManager:transfer").apply { setReferenceCounted(false) }
+            }
+            if (cpuLock?.isHeld != true) cpuLock?.acquire(3L * 60 * 60 * 1000)
+        } catch (_: Exception) { }
+        try {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+                val mode = if (android.os.Build.VERSION.SDK_INT >= 29) android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY else @Suppress("DEPRECATION") android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                wifiLock = wm.createWifiLock(mode, "FileManager:transfer").apply { setReferenceCounted(false) }
+            }
+            if (wifiLock?.isHeld != true) wifiLock?.acquire()
+        } catch (_: Exception) { }
+    }
+
+    private fun releaseLocks() {
+        try { if (cpuLock?.isHeld == true) cpuLock?.release() } catch (_: Exception) { }
+        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) { }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
 
     override fun onDestroy() {
+        releaseLocks()
         services.transfers.removeListener(listener)
         super.onDestroy()
     }
@@ -69,6 +101,7 @@ class TransferService : Service() {
         val all = services.transfers.snapshot()
         val active = all.filter { !it.isFinished }
         if (active.isEmpty()) {
+            releaseLocks()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             // The result of the last job stays visible as an ordinary notification until the user swipes it away.
             all.lastOrNull { it.state == TransferState.DONE || it.state == TransferState.FAILED }?.let { manager.notify(RESULT_ID, result(it)) }

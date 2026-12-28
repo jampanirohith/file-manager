@@ -209,10 +209,17 @@ class OfflineStore(private val root: File, private val clock: () -> Long = Syste
     }
 
     /**
-     * Downloads the files of [plan]. A file that is gone from the source is skipped; losing the connection, a full disk or a Cancel stops
-     * the job (what was finished stays, and saving again continues with the rest). Blocking.
+     * Downloads the files of [plan]. A file that is gone from the source is skipped; a full disk or a Cancel stops the job (what was
+     * finished stays, and saving again continues with the rest).
+     *
+     * A connection that breaks in the middle of a file is waited out and the file continues from the byte where it stopped ([ResumableInput]).
+     * If the wait runs out, the half-written file is **kept** (as `<name>.part` with a small `.part.info` saying which version of the
+     * source it belongs to), so saving again continues from there instead of starting the file over. Blocking.
      */
-    fun download(provider: StorageProvider, plan: Plan, cancel: CancelToken, progress: (OpProgress) -> Unit) {
+    fun download(
+        provider: StorageProvider, plan: Plan, cancel: CancelToken,
+        net: NetworkWait = NetworkWait.NONE, retry: RetryPolicy = RetryPolicy(), progress: (OpProgress) -> Unit
+    ) {
         var done = 0L
         var skipped = 0
         val buffer = ByteArray(256 * 1024)
@@ -220,12 +227,19 @@ class OfflineStore(private val root: File, private val clock: () -> Long = Syste
             cancel.check()
             val name = safeName(item.name)
             val d = dirFor(provider.id, item.itemId).apply { mkdirs() }
-            d.listFiles()?.forEach { if (it.name.endsWith(PART)) it.delete() }
             val partial = File(d, name + PART)
+            val info = File(d, name + PART_INFO)
+            // Anything left from another version or another name is useless; a part of this very version is the start of this download.
+            d.listFiles()?.forEach { if ((it.name.endsWith(PART) || it.name.endsWith(PART_INFO)) && it != partial && it != info) it.delete() }
+            var startAt = if (resumable(provider, item, partial, info)) partial.length() else 0L
+            if (startAt == 0L) { partial.delete(); info.delete() }
+            if (provider.resumable && item.size >= 0) runCatching { info.writeText("${item.size}\n${item.modifiedAt}\n${item.revision.orEmpty()}\n") }
+            var keepPart = false
             try {
+                done += startAt
                 progress(OpProgress(plan.bytes, done, item.name))
-                provider.openRead(item.itemId).use { input ->
-                    partial.outputStream().use { out ->
+                FileOps.openSource(provider, item, cancel, net, retry, startAt) { waiting -> progress(OpProgress(plan.bytes, done, item.name, waiting)) }.use { input ->
+                    java.io.FileOutputStream(partial, startAt > 0).use { out ->
                         while (true) {
                             cancel.check()
                             val n = input.read(buffer)
@@ -237,18 +251,31 @@ class OfflineStore(private val root: File, private val clock: () -> Long = Syste
                     }
                 }
                 commitFile(provider.id, item, partial, name)
+                info.delete()
             } catch (e: StorageException) {
-                partial.delete()
+                // A lost connection or a Cancel keeps what was written (the next try continues); everything else starts clean.
+                keepPart = (e.kind == StorageException.Kind.OFFLINE || e.kind == StorageException.Kind.CANCELLED || e.kind == StorageException.Kind.IO) && partial.length() > 0 && provider.resumable
+                if (e.kind == StorageException.Kind.IO && e.message.orEmpty().contains("checksum")) keepPart = false
+                if (!keepPart) { partial.delete(); info.delete() }
                 if (e.kind == StorageException.Kind.NOT_FOUND) { skipped++; continue }
                 throw e
             } catch (e: IOException) {
-                partial.delete()
+                partial.delete(); info.delete()
                 throw StorageException(if (freeBytes(0) < 1024 * 1024) StorageException.Kind.NO_SPACE else StorageException.Kind.IO, e.message ?: "Couldn't save a file", e)
             } catch (e: Throwable) {
-                partial.delete(); throw e
+                partial.delete(); info.delete(); throw e
             }
         }
         if (skipped > 0) throw StorageException(StorageException.Kind.NOT_FOUND, if (skipped == 1) "1 file was gone from the source" else "$skipped files were gone from the source")
+    }
+
+    /** True when [partial] is the beginning of this very version of [item] (the info file says so) and is shorter than the whole file. */
+    private fun resumable(provider: StorageProvider, item: StorageItem, partial: File, info: File): Boolean {
+        if (!provider.resumable || item.size <= 0 || !partial.isFile || !info.isFile) return false
+        val lines = try { info.readLines() } catch (_: Exception) { return false }
+        if (lines.size < 3) return false
+        val same = lines[0] == item.size.toString() && lines[1] == item.modifiedAt.toString() && lines[2] == item.revision.orEmpty()
+        return same && partial.length() in 1 until item.size
     }
 
     // ---- Removing --------------------------------------------------------------------------------------
@@ -321,5 +348,6 @@ class OfflineStore(private val root: File, private val clock: () -> Long = Syste
         const val MAGIC = 0x4F464C33   // "OFL3"
         const val META = ".meta"
         const val PART = ".part"
+        const val PART_INFO = ".part.info"
     }
 }

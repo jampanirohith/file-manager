@@ -31,6 +31,8 @@ import androidx.appcompat.widget.Toolbar
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.File
+import com.filemanager.app.pdf.PdfBookmark
+import com.filemanager.app.pdf.PdfBookmarks
 import com.filemanager.app.pdf.PdfDocView
 import com.filemanager.app.pdf.PdfLink
 import com.filemanager.app.pdf.PdfRect
@@ -75,6 +77,8 @@ class PdfViewerActivity : AppCompatActivity() {
     private var passwordDialog: androidx.appcompat.app.AlertDialog? = null
     @Volatile private var destroyed = false
     private var details: PdfOutlineResult? = null
+    /** The reader's own bookmarks in this file; loaded when the document opens and saved on every change. */
+    private var bookmarks: List<PdfBookmark> = emptyList()
     private var detailsLoading = false
     private var chromeVisible = true
     private var selectionMode: ActionMode? = null
@@ -289,6 +293,7 @@ class PdfViewerActivity : AppCompatActivity() {
             onRenderError = { /* a failed tile is retried by the next scroll; nothing to tell the user per tile */ }
         }
         docView = view
+        bookmarks = PdfBookmarks.withinPages(ViewerStateStore.pdfBookmarks(this, fileUri), s.pageCount)
         stage.removeAllViews()
         stage.addView(view, FrameLayout.LayoutParams(-1, -1))
         view.restore(ViewerStateStore.pdfView(this, fileUri).let { st ->
@@ -332,10 +337,101 @@ class PdfViewerActivity : AppCompatActivity() {
     /** Print is the only PDF-specific action; everything else (share, open with, save, information) is common to every viewer. */
     private fun viewMenu(): List<MenuAction> {
         if (session == null) return emptyList()
-        return listOf(MenuAction("print", "Print", R.drawable.ic_print) {
-            // A protected file is printed from its unlocked copy: the print framework can't ask for the password.
-            PdfContents.print(this, unlockedCopy?.let { Uri.fromFile(it) } ?: fileUri, fileName)
-        })
+        return listOf(
+            MenuAction("more", "More…", R.drawable.ic_more) { showMore() },
+            MenuAction("print", "Print", R.drawable.ic_print) {
+                // A protected file is printed from its unlocked copy: the print framework can't ask for the password.
+                PdfContents.print(this, unlockedCopy?.let { Uri.fromFile(it) } ?: fileUri, fileName)
+            }
+        )
+    }
+
+    // ---- More: contents, bookmarks, go to page --------------------------------------------------------------
+
+    private fun showMore() {
+        val view = docView ?: return
+        val page = view.currentPage()
+        val here = PdfBookmarks.onPage(bookmarks, page)
+        ViewerUi.showOptionsDialog(
+            this, "More",
+            listOf(
+                ViewerUi.OptionRow("Contents", null, R.drawable.ic_list) { openNavigation(startOnBookmarks = false) },
+                ViewerUi.OptionRow(
+                    if (here.isEmpty()) "Bookmark this page" else "Remove bookmark",
+                    "Page ${page + 1}", R.drawable.ic_bookmark
+                ) { if (here.isEmpty()) bookmarkHere() else removeBookmarksOn(page) },
+                ViewerUi.OptionRow("Bookmarks", if (bookmarks.isEmpty()) "None yet" else "${bookmarks.size} saved", R.drawable.ic_bookmark) { openNavigation(startOnBookmarks = true) },
+                ViewerUi.OptionRow("Go to page…", null, R.drawable.ic_goto) {
+                    PdfContents.askPage(this, page, session?.pageCount ?: 0) { target -> jumpTo(target, 0f) }
+                }
+            )
+        )
+    }
+
+    /** Jumps to a place in the file, keeping where the reader was so the Back chip can return. */
+    private fun jumpTo(page: Int, yFraction: Float) {
+        val s = session ?: return
+        val view = docView ?: return
+        if (page !in 0 until s.pageCount) return
+        linkHistory.add(view.state())
+        if (linkHistory.size > MAX_LINK_HISTORY) linkHistory.removeAt(0)
+        view.scrollToPage(page, yFraction)
+        showBackChip()
+    }
+
+    private var outlineProblem: String? = null
+
+    /** Opens the contents window. The chapter list is read on first use (in the background) and kept for the rest of the visit. */
+    private fun openNavigation(startOnBookmarks: Boolean) {
+        val view = docView ?: return
+        val loaded = details
+        if (loaded != null || detailsLoading) {
+            if (loaded == null) { Toast.makeText(this, "Reading the contents…", Toast.LENGTH_SHORT).show(); return }
+            showNavigation(view, loaded, startOnBookmarks)
+            return
+        }
+        detailsLoading = true
+        Toast.makeText(this, "Reading the contents…", Toast.LENGTH_SHORT).show()
+        Thread({
+            val result = try { PdfContents.load(applicationContext, fileUri, unlockedCopy) } catch (_: Throwable) { null }
+            mainHandler.post {
+                detailsLoading = false
+                if (destroyed || isFinishing) return@post
+                if (result != null) details = result
+                showNavigation(view, result, startOnBookmarks)
+            }
+        }, "uv-pdf-contents").start()
+    }
+
+    private fun showNavigation(view: PdfDocView, result: PdfOutlineResult?, startOnBookmarks: Boolean) {
+        val entries = (result as? PdfOutlineResult.Ready)?.entries
+        val problem = (result as? PdfOutlineResult.Unavailable)?.reason
+            ?: if (result == null) "The contents of this file could not be read." else null
+        PdfNavigationDialog(
+            this, session?.pageCount ?: 0, view.currentPage(), entries ?: emptyList(), problem, bookmarks,
+            object : PdfNavigationDialog.Callbacks {
+                override fun goTo(page: Int, yFraction: Float) = jumpTo(page, yFraction)
+                override fun bookmarksChanged(list: List<PdfBookmark>) { bookmarks = list; ViewerStateStore.savePdfBookmarks(this@PdfViewerActivity, fileUri, list) }
+                override fun addBookmarkHere(): List<PdfBookmark> { bookmarkHere(); return bookmarks }
+            }
+        ).show(startOnBookmarks)
+    }
+
+    private fun bookmarkHere() {
+        val view = docView ?: return
+        val state = view.state()
+        val page = view.currentPage()
+        // The page being read, at the height the top of the screen is at, so coming back lands where the reader was.
+        val y = if (state.page == page) state.yFraction else 0f
+        bookmarks = PdfBookmarks.add(bookmarks, PdfBookmark(page, y, "", System.currentTimeMillis()))
+        ViewerStateStore.savePdfBookmarks(this, fileUri, bookmarks)
+        Toast.makeText(this, "Bookmarked page ${page + 1}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun removeBookmarksOn(page: Int) {
+        bookmarks = bookmarks.filter { it.page != page }
+        ViewerStateStore.savePdfBookmarks(this, fileUri, bookmarks)
+        Toast.makeText(this, "Bookmark removed", Toast.LENGTH_SHORT).show()
     }
 
     // ---- chrome -----------------------------------------------------------------------------------------------------
@@ -380,7 +476,7 @@ class PdfViewerActivity : AppCompatActivity() {
             val view = docView ?: return
             linkHistory.add(view.state())
             if (linkHistory.size > MAX_LINK_HISTORY) linkHistory.removeAt(0)
-            view.scrollToPage(link.pageIndex)
+            view.scrollToPage(link.pageIndex, link.yFraction)
             showBackChip()
         }
     }
@@ -691,8 +787,7 @@ class PdfViewerActivity : AppCompatActivity() {
             if (pages != null) append("Pages\n$pages\n\n")
             info?.title?.let { append("Title\n$it\n\n") }
             info?.author?.let { append("Author\n$it\n\n") }
-            info?.version?.let { append("PDF version\n$it\n\n") }
-            append("Rendered by the built-in viewer. Text search and selection need an unencrypted file with a text layer.")
-        }
+            info?.version?.let { append("PDF version\n$it") }
+        }.trim()
     }
 }

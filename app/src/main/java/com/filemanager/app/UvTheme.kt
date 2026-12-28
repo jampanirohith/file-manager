@@ -3,10 +3,12 @@ package com.filemanager.app
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatDelegate
+import com.filemanager.app.storage.ThemeChoice
 
-/** The colours of the one appearance (Obsidian Glass). Built from the resource colours so XML and code can never disagree. */
+/** The colours of the appearance in use (Obsidian Glass, dark or light). Built from the resource colours so XML and code can never disagree. */
 class UvPalette(
     val dark: Boolean,
     val background: Int, val surface: Int, val surfaceRaised: Int, val surfaceHigh: Int,
@@ -19,7 +21,9 @@ class UvPalette(
     val gradientStart: Int, val gradientEnd: Int,
     val quote: Int, val inlineCodeBg: Int, val codeGutter: Int, val tableHeader: Int, val tableHit: Int, val searchHit: Int,
     /** Glass: [glassFloat] over media, [glassPanel] for menus / sheets / dialogs, and the faint top sheen drawn over either. */
-    val glassFloat: Int, val glassPanel: Int, val sheenTop: Int, val sheenBottom: Int
+    val glassFloat: Int, val glassPanel: Int, val sheenTop: Int, val sheenBottom: Int,
+    /** Text and icons that report a problem; darker on the light appearance so they read on white. */
+    val error: Int = 0xFFFF8A80.toInt()
 ) {
     companion object {
         /** Used before any activity exists (services, notifications): the dark identity. */
@@ -64,10 +68,30 @@ class UvPalette(
             0x00FFFFFF.toInt()
         )
 
+        /** The light appearance, as a constant for code that draws outside a Context. Must equal values-notnight/colors.xml (a unit test checks it). */
+        val FALLBACK_LIGHT = UvPalette(
+            false,
+            0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFFF1F3F4.toInt(), 0xFFE6E9EB.toInt(),
+            0xFFF7F8F9.toInt(), 0xFFE3E6E8.toInt(), 0xFFFFFFFF.toInt(),
+            0xFF1A1C1B.toInt(), 0xFF5C605E.toInt(), 0xFF666A68.toInt(),
+            0xFF007A52.toInt(), 0xFFFFFFFF.toInt(), 0xFF007A52.toInt(), 0xFF00704A.toInt(),
+            0x14000000, 0x14000000, 0x1A000000,
+            0x0A000000, 0x0A000000, 0x10000000, 0x10000000,
+            0x14000000, 0x1F000000, 0xFFFFFFFF.toInt(), 0x3300875A,
+            0xFF007A52.toInt(), 0xFF00875A.toInt(),
+            0x6600875A, 0x1F00875A, 0xFFF1F3F4.toInt(), 0xFFF1F3F4.toInt(), 0xFFCFF5E6.toInt(), 0x66FFC107,
+            0xF2FFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0x00FFFFFF, 0x00FFFFFF,
+            0xFFB3261E.toInt()
+        )
+
+        /** Whether a context resolves day or night resources. An undefined mode resolves to values/ (the dark palette). */
+        fun isDark(context: Context): Boolean =
+            (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_NO
+
         fun from(context: Context): UvPalette {
             fun c(res: Int) = context.getColor(res)
             return UvPalette(
-                true,
+                isDark(context),
                 c(R.color.uv_background), c(R.color.uv_surface), c(R.color.uv_surface_raised), c(R.color.uv_surface_high),
                 c(R.color.uv_stage), c(R.color.uv_pdf_backdrop), c(R.color.uv_bar),
                 c(R.color.uv_on_surface), c(R.color.uv_on_surface_variant), c(R.color.uv_on_surface_tertiary),
@@ -77,30 +101,46 @@ class UvPalette(
                 c(R.color.uv_pill_fill), c(R.color.uv_ripple), c(R.color.uv_menu_surface), c(R.color.uv_selection),
                 c(R.color.uv_gradient_start), c(R.color.uv_gradient_end),
                 c(R.color.uv_quote), c(R.color.uv_inline_code_bg), c(R.color.uv_code_gutter), c(R.color.uv_table_header), c(R.color.uv_table_hit), c(R.color.uv_search_hit),
-                c(R.color.uv_glass_float), c(R.color.uv_glass_panel), c(R.color.uv_glass_sheen_top), c(R.color.uv_glass_sheen_bottom)
+                c(R.color.uv_glass_float), c(R.color.uv_glass_panel), c(R.color.uv_glass_sheen_top), c(R.color.uv_glass_sheen_bottom),
+                c(R.color.uv_error)
             )
         }
     }
 }
 
 /**
- * The one theme. Obsidian Glass is the only appearance: there is no light variant, no "follow system" and nothing to switch, so every
- * screen, dialog, menu and notification looks the same. [palette] is the resolved colour set (kept for code that draws outside a
- * Context); [install] pins AppCompat to night so platform widgets (dialogs, text selection, scroll glow) resolve dark too.
+ * The theme: Obsidian Glass in two appearances, dark (the default) and light, chosen in Settings, Appearance (Dark, Light or System).
+ * AppCompat applies the choice to every screen, dialog and menu (day mode resolves values-notnight/colors.xml, night mode values/colors.xml)
+ * and recreates the screens that are open when it changes. [palette] is the resolved colour set for code that draws without an activity at
+ * hand; it is set from the stored choice before the first screen is built and refreshed with every activity.
  */
 object UvTheme {
     @Volatile var palette: UvPalette = UvPalette.FALLBACK_DARK
         private set
 
-    val dark: Boolean get() = true
+    val dark: Boolean get() = palette.dark
+
+    /** What AppCompat should do for [choice]. */
+    fun nightMode(choice: ThemeChoice): Int = when (choice) {
+        ThemeChoice.DARK -> AppCompatDelegate.MODE_NIGHT_YES
+        ThemeChoice.LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
+        ThemeChoice.SYSTEM -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+    }
+
+    /** Whether the appearance for [choice] is dark, given whether the phone itself is in night mode. Pure; unit tested. */
+    fun resolvesDark(choice: ThemeChoice, systemDark: Boolean): Boolean = when (choice) {
+        ThemeChoice.DARK -> true
+        ThemeChoice.LIGHT -> false
+        ThemeChoice.SYSTEM -> systemDark
+    }
 
     /**
      * True when the colours this install resolves are not the ones this version ships. That only happens when files of an older version
-     * are still in the project (typically res/values-night from before 3.1, which the always-night app would pick up), so it is reported
+     * are still in the project (typically res/values-night from before 3.1, which would override the real palette), so it is reported
      * in Diagnostics and the log rather than left to look like a design fault.
      */
     fun looksStale(context: Context): Boolean {
-        val now = UvPalette.from(context); val shipped = UvPalette.FALLBACK_DARK
+        val now = UvPalette.from(context); val shipped = if (now.dark) UvPalette.FALLBACK_DARK else UvPalette.FALLBACK_LIGHT
         return now.accent != shipped.accent || now.onAccent != shipped.onAccent || now.surfaceRaised != shipped.surfaceRaised || now.surface != shipped.surface
     }
 
@@ -109,11 +149,34 @@ object UvTheme {
         palette = UvPalette.from(activity)
     }
 
+    /** The palette [choice] will resolve to, for the moment before an activity exists in that appearance. */
+    private fun paletteFor(app: Context, choice: ThemeChoice): UvPalette {
+        val systemDark = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val config = Configuration(app.resources.configuration)
+        val night = if (resolvesDark(choice, systemDark)) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+        return try { UvPalette.from(app.createConfigurationContext(config)) }
+        catch (_: Exception) { if (night == Configuration.UI_MODE_NIGHT_YES) UvPalette.FALLBACK_DARK else UvPalette.FALLBACK_LIGHT }
+    }
+
+    /** The stored choice, read straight from the settings file so it is known before the services start. */
+    fun storedChoice(app: Context): ThemeChoice =
+        ThemeChoice.parse(app.getSharedPreferences("file_manager", Context.MODE_PRIVATE).getString(ThemeChoice.KEY, null))
+
+    /** Applies [choice] now: every open screen is recreated in the new appearance. The caller stores it in the settings. */
+    fun apply(app: Context, choice: ThemeChoice) {
+        palette = paletteFor(app, choice)
+        AppCompatDelegate.setDefaultNightMode(nightMode(choice))
+    }
+
     fun install(app: Application) {
-        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
+        val choice = storedChoice(app)
+        palette = paletteFor(app, choice)
+        AppCompatDelegate.setDefaultNightMode(nightMode(choice))
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
-            // Before the activity inflates anything, so the text it builds is sized from the capped scale (API 29 and later; API 28 gets it in onActivityCreated).
-            override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) = FontScale.apply(activity)
+            // Before the activity inflates anything, so the text it builds is sized from the capped scale and drawn in the right appearance
+            // (API 29 and later; API 28 gets both in onActivityCreated, and the palette is already right from the stored choice).
+            override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) { FontScale.apply(activity); refresh(activity) }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) { FontScale.apply(activity); refresh(activity) }
             override fun onActivityResumed(activity: Activity) { FontScale.apply(activity); refresh(activity) }
             override fun onActivityStarted(activity: Activity) {}

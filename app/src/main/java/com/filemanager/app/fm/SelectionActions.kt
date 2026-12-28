@@ -13,19 +13,18 @@ import com.filemanager.app.storage.TransferRequest
 /** The extra rows of the selection bar's More menu that belong to Common Storage and Google Drive. */
 object SelectionActions {
 
-    fun build(activity: Activity, services: AppServices, items: List<StorageItem>, done: () -> Unit, chainIds: List<String> = emptyList()): List<MenuAction> {
+    fun build(activity: Activity, services: AppServices, items: List<StorageItem>, done: () -> Unit, chainIds: List<String> = emptyList(), vaultGate: VaultGate? = null): List<MenuAction> {
         if (items.isEmpty()) return emptyList()
         val provider = services.registry.get(items.first().storageId) ?: return emptyList()
         val rows = ArrayList<MenuAction>()
-        rows += PinActions.menuRows(activity, services, items, done)
 
         // Add to Common Storage: a copy goes into the shared folder; the original stays where it is.
-        if (provider.kind != LocationKind.COMMON && items.none { it.isHidden && it.isDirectory && it.name == ".UniversalFiles" }) {
+        if (provider.kind != LocationKind.COMMON && items.none { it.isHidden && it.isDirectory && com.filemanager.app.storage.LocalStorageProvider.isInternalName(it.name) }) {
             val hub = services.hubOrNull
             val common = hub?.commonStorage
-            rows += MenuAction("add_common", "Add to Common Storage", R.drawable.ic_common, MenuGroup.FILE, subtitle = "Keeps a copy on all your devices") {
+            rows += MenuAction("add_common", "Add to Common Storage", R.drawable.ic_common, MenuGroup.FILE) {
                 if (hub == null || !hub.commonEnabled) {
-                    FmDialogs.confirm(activity, "Set up Common Storage?", "One shared folder that is copied between your own phones and stays available offline on each. Turn it on, then choose Add to Common Storage again.", "Turn on") {
+                    FmDialogs.confirm(activity, "Set up Common Storage?", "Turn it on, then choose Add to Common Storage again.", "Turn on") {
                         CommonSetup.turnOn(activity, services)
                     }
                 } else if (common == null) CommonSetup.needAccess(activity)
@@ -38,8 +37,73 @@ object SelectionActions {
             }
         }
 
+        // Move to the private vault: encrypted copies go in and the originals are removed once each one is safely stored.
+        if (vaultGate != null && provider.kind != LocationKind.VAULT) {
+            rows += MenuAction("to_vault", "Move to private vault", R.drawable.ic_lock, MenuGroup.FILE) {
+                vaultGate.open {
+                    val vault = services.registry.get(com.filemanager.app.vault.VaultProvider.ID)
+                    if (vault == null) Toast.makeText(activity, "The private vault isn't available", Toast.LENGTH_SHORT).show()
+                    else {
+                        services.transfers.submit(TransferRequest(TransferKind.MOVE, provider, items, vault, vault.rootId))
+                        TransferService.start(activity)
+                        Toast.makeText(activity, "Moving to the private vault…", Toast.LENGTH_SHORT).show()
+                        done()
+                    }
+                }
+            }
+        }
+
+        rows += playlistRows(activity, services, provider, items, done)
+
         rows += offlineRows(activity, services, items, done, chainIds)
+        // Home screen and widget last: they put a shortcut to the item, they do not do anything to it.
+        rows += PinActions.menuRows(activity, services, items, done)
         return rows
+    }
+
+    /**
+     * Playlists, for music and videos on this phone: play what is selected (files, or the music or videos inside folders) straight away,
+     * add it to a saved playlist, or make a playlist that follows a selected folder. Nothing is shown for a selection with no music or video.
+     */
+    private fun playlistRows(activity: Activity, services: AppServices, provider: com.filemanager.app.storage.StorageProvider, items: List<StorageItem>, done: () -> Unit): List<MenuAction> {
+        if (provider.kind == LocationKind.VAULT) return emptyList()
+        val files = items.mapNotNull { provider.localFile(it.itemId) }
+        if (files.isEmpty() || files.size != items.size) return emptyList()
+        // A cheap check first: a selected file by its name, a selected folder is looked into only when the row is used.
+        val hasMedia = files.any { it.isDirectory || com.filemanager.app.playlist.PlaylistLogic.kindOf(it.name) != null }
+        if (!hasMedia) return emptyList()
+        val out = ArrayList<MenuAction>()
+        fun withKind(then: (com.filemanager.app.playlist.MediaKind, List<java.io.File>) -> Unit) {
+            Thread({
+                val kinds = com.filemanager.app.playlist.PlaylistLogic.kindsIn(files)
+                activity.runOnUiThread {
+                    if (activity.isFinishing) return@runOnUiThread
+                    com.filemanager.app.playlist.PlaylistDialogs.chooseKind(activity, kinds) { kind ->
+                        Thread({
+                            val found = com.filemanager.app.playlist.PlaylistLogic.expand(files, kind)
+                            activity.runOnUiThread { if (!activity.isFinishing) { if (found.isEmpty()) Toast.makeText(activity, "Nothing to play", Toast.LENGTH_SHORT).show() else then(kind, found) } }
+                        }, "uv-playlist-expand").start()
+                    }
+                }
+            }, "uv-playlist-kinds").start()
+        }
+        out += MenuAction("play_list", "Play as playlist", R.drawable.ic_play, MenuGroup.FILE) {
+            withKind { kind, found ->
+                val playlist = com.filemanager.app.playlist.Playlist("", "Selection", kind, com.filemanager.app.playlist.PlaylistLogic.entriesOf(found))
+                com.filemanager.app.playlist.PlaylistPlayer.play(activity, playlist) { Toast.makeText(activity, it, Toast.LENGTH_SHORT).show() }
+                done()
+            }
+        }
+        out += MenuAction("add_playlist", "Add to playlist…", R.drawable.ic_queue_add, MenuGroup.FILE) {
+            withKind { kind, found ->
+                com.filemanager.app.playlist.PlaylistDialogs.addTo(activity, found, kind, if (items.size == 1) items[0].name.substringBeforeLast('.') else "Playlist") { message -> Toast.makeText(activity, message, Toast.LENGTH_SHORT).show(); done() }
+            }
+        }
+        val folder = files.singleOrNull()?.takeIf { it.isDirectory }
+        if (folder != null) out += MenuAction("follow_folder", "Playlist that follows this folder", R.drawable.ic_folder_open, MenuGroup.FILE) {
+            withKind { kind, _ -> com.filemanager.app.playlist.PlaylistDialogs.followFolder(activity, folder, kind) { message -> Toast.makeText(activity, message, Toast.LENGTH_SHORT).show(); done() } }
+        }
+        return out
     }
 
     /**
@@ -65,17 +129,16 @@ object SelectionActions {
             done()
         }
         if (allSaved) {
-            rows += MenuAction("offline_update", "Update offline copy", R.drawable.ic_offline_pin, MenuGroup.FILE, subtitle = "Fetches what changed on ${provider.label}") {
+            rows += MenuAction("offline_update", "Update offline copy", R.drawable.ic_offline_pin, MenuGroup.FILE) {
                 run(TransferKind.OFFLINE_SAVE, "Updating $subject…")
             }
-            rows += MenuAction("offline_remove", "Remove offline copy", R.drawable.ic_delete, MenuGroup.FILE, subtitle = "Frees the space on this phone") {
+            rows += MenuAction("offline_remove", "Remove offline copy", R.drawable.ic_delete, MenuGroup.FILE) {
                 FmDialogs.confirm(activity, "Remove the offline copy?", "$subject will no longer open without a connection to ${provider.label}. The original is not touched.", "Remove") {
                     run(TransferKind.OFFLINE_REMOVE, "Removing the offline copy…")
                 }
             }
         } else {
-            rows += MenuAction("offline_save", "Save offline", R.drawable.ic_offline_pin, MenuGroup.FILE,
-                subtitle = if (items.any { it.isDirectory }) "Keeps the folder and its files on this phone" else "Opens without a connection") {
+            rows += MenuAction("offline_save", "Save offline", R.drawable.ic_offline_pin, MenuGroup.FILE) {
                 run(TransferKind.OFFLINE_SAVE, "Saving $subject offline…")
             }
         }

@@ -26,7 +26,7 @@ class OfficeTheme(
 ) {
     companion object {
         val DARK = OfficeTheme(true, "#000000", "#EDEDED", "#9B9B9B", "#0DDC96", "#242424")
-        val LIGHT = OfficeTheme(false, "#E4E4E4", "#111111", "#5C5C5C", "#7B3FCC", "#CFCFCF")
+        val LIGHT = OfficeTheme(false, "#E4E6E8", "#1A1C1B", "#5C605E", "#00704A", "#CFD3D5")
     }
 }
 

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -190,7 +191,7 @@ class OfficeViewerActivity : AppCompatActivity() {
 
     // ---- loading ------------------------------------------------------------------------------------------
 
-    private fun theme(): OfficeTheme = OfficeTheme.DARK
+    private fun theme(): OfficeTheme = if (UvTheme.palette.dark) OfficeTheme.DARK else OfficeTheme.LIGHT
 
     private fun showLoading() {
         clearState()
@@ -476,7 +477,7 @@ class OfficeViewerActivity : AppCompatActivity() {
     @SuppressLint("ClickableViewAccessibility")
     private fun createWebView(): WebView {
         return WebView(this).apply {
-            setBackgroundColor(0xFF000000.toInt())
+            setBackgroundColor(Color.parseColor(theme().backdrop))
             overScrollMode = View.OVER_SCROLL_NEVER
             settings.apply {
                 javaScriptEnabled = false

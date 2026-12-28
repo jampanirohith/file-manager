@@ -32,7 +32,9 @@ data class TransferStatus(
     val doneBytes: Long,
     val currentName: String,
     val message: String?,
-    val failedItems: List<String>
+    val failedItems: List<String>,
+    /** True while the job is paused because the connection broke: it continues by itself when the network is back. */
+    val waiting: Boolean = false
 ) {
     val fraction: Float get() = if (totalBytes > 0) (doneBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else if (itemCount > 0) itemsDone.toFloat() / itemCount else 0f
     val isFinished: Boolean get() = state == TransferState.DONE || state == TransferState.FAILED || state == TransferState.CANCELLED
@@ -44,6 +46,9 @@ data class TransferStatus(
  */
 class TransferManager(
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "uv-transfers").apply { isDaemon = true } },
+    /** Waits for the network when a copy from Drive or another phone loses its connection (see [ResumableInput]). */
+    private val net: NetworkWait = NetworkWait.NONE,
+    private val retry: RetryPolicy = RetryPolicy(),
     private val notify: (() -> Unit) -> Unit = { it() }
 ) {
     interface Listener { fun onTransferChanged(status: TransferStatus) }
@@ -56,8 +61,9 @@ class TransferManager(
         @Volatile var doneBytes = 0L
         @Volatile var current = ""
         @Volatile var message: String? = null
+        @Volatile var waiting = false
         val failed = CopyOnWriteArrayList<String>()
-        fun status() = TransferStatus(id, request.kind, state, request.items.size, itemsDone, totalBytes, doneBytes, current, message, failed.toList())
+        fun status() = TransferStatus(id, request.kind, state, request.items.size, itemsDone, totalBytes, doneBytes, current, message, failed.toList(), waiting)
     }
 
     private val ids = AtomicLong(0)
@@ -132,12 +138,12 @@ class TransferManager(
                 job.cancel.check()
                 job.current = item.name
                 try {
-                    val tick: (OpProgress) -> Unit = { p -> job.doneBytes = base + p.doneBytes; job.current = p.currentName; publish(job) }
+                    val tick: (OpProgress) -> Unit = { p -> job.doneBytes = base + p.doneBytes; job.current = p.currentName; job.waiting = p.waiting; publish(job) }
                     when (req.kind) {
-                        TransferKind.COPY -> FileOps.copy(req.source, item, req.destination!!, req.destinationParentId!!, req.policy, job.cancel, tick)
-                        TransferKind.MOVE -> FileOps.move(req.source, item, req.destination!!, req.destinationParentId!!, req.policy, job.cancel, tick)
+                        TransferKind.COPY -> FileOps.copy(req.source, item, req.destination!!, req.destinationParentId!!, req.policy, job.cancel, net, retry, tick)
+                        TransferKind.MOVE -> FileOps.move(req.source, item, req.destination!!, req.destinationParentId!!, req.policy, job.cancel, net, retry, tick)
                         TransferKind.DELETE -> FileOps.delete(req.source, item)
-                        TransferKind.OFFLINE_SAVE -> { requireNotNull(store).download(req.source, plans[index], job.cancel, tick); store.addMark(item) }
+                        TransferKind.OFFLINE_SAVE -> { requireNotNull(store).download(req.source, plans[index], job.cancel, net, retry, tick); store.addMark(item) }
                         TransferKind.OFFLINE_REMOVE -> requireNotNull(store).forget(req.source.id, item)
                     }
                     if (sizes.isNotEmpty()) { base += sizes[index]; job.doneBytes = base }
@@ -160,6 +166,7 @@ class TransferManager(
             job.message = e.message ?: "Something went wrong"
         }
         job.current = ""
+        job.waiting = false
         publish(job)
     }
 }
@@ -186,6 +193,7 @@ object TransferText {
         return when (s.state) {
             TransferState.QUEUED -> "Waiting to ${base(s.kind)} ${noun(s.itemCount)}"
             TransferState.RUNNING -> when {
+                s.waiting -> "Waiting for the connection to continue saving $what…"
                 !save -> "Removing the offline copy of $what…"
                 s.totalBytes > 0 -> "Saving $what offline… ${(s.fraction * 100).toInt()}%"
                 else -> "Getting ready to save $what offline…"
@@ -201,7 +209,8 @@ object TransferText {
         if (s.kind == TransferKind.OFFLINE_SAVE || s.kind == TransferKind.OFFLINE_REMOVE) return offline(s, what)
         return when (s.state) {
             TransferState.QUEUED -> "Waiting to ${base(s.kind)} ${noun(s.itemCount)}"
-            TransferState.RUNNING -> if (s.totalBytes > 0) "${ing(s.kind)} $what… ${(s.fraction * 100).toInt()}%" else "${ing(s.kind)} $what…"
+            TransferState.RUNNING -> if (s.waiting) "Waiting for the connection to continue ${base(s.kind)} $what… ${(s.fraction * 100).toInt()}%"
+                else if (s.totalBytes > 0) "${ing(s.kind)} $what… ${(s.fraction * 100).toInt()}%" else "${ing(s.kind)} $what…"
             TransferState.DONE -> "${done(s.kind).replaceFirstChar { it.uppercase() }} ${noun(s.itemCount)}"
             TransferState.CANCELLED -> "Cancelled"
             TransferState.FAILED -> {

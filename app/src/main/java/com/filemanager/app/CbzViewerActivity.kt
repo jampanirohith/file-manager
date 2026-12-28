@@ -101,8 +101,8 @@ class CbzViewerActivity : AppCompatActivity() {
             onOpenWith = { ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName)) },
             onSaveToDownloads = { ViewerUtils.saveToDownloads(this, uri, fileName) },
             menu = listOf(
-                MenuAction("reading_mode", "Reading mode", R.drawable.ic_continuous, subtitle = "Single page or continuous scroll") { toggleMode() },
-                MenuAction("rtl", "Right-to-left reading", R.drawable.ic_prev, subtitle = "For manga") { toggleRtl() },
+                MenuAction("reading_mode", "Reading mode", R.drawable.ic_continuous) { toggleMode() },
+                MenuAction("rtl", "Right-to-left reading", R.drawable.ic_prev) { toggleRtl() },
                 MenuAction("goto", "Go to page", R.drawable.ic_goto) { askPage() }
             ),
             subtitle = ViewerUtils.subtitleFor(this, uri, fileName),

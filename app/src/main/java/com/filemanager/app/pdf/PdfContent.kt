@@ -25,7 +25,7 @@ class PdfRect(val left: Float, val top: Float, val right: Float, val bottom: Flo
 }
 
 /** A clickable link on a page. Exactly one of [pageIndex] (>= 0) or [uri] is set. */
-class PdfLink(val rect: PdfRect, val pageIndex: Int, val uri: String?)
+class PdfLink(val rect: PdfRect, val pageIndex: Int, val uri: String?, val yFraction: Float = 0f)
 
 /**
  * Extracted text of one page. [boxes] has one entry per character of [text]; synthetic characters (inserted
@@ -173,6 +173,7 @@ class PdfContent private constructor(private val reader: PdfReaderImpl) {
     // ---- links --------------------------------------------------------------------------------------------
 
     private fun extractLinks(page: Page): List<PdfLink> {
+        val here = pages.indexOf(page)
         val annots = reader.resolve(page.node.dict["Annots"]) as? List<*> ?: return emptyList()
         val out = ArrayList<PdfLink>()
         for (a in annots.take(2000)) {
@@ -187,13 +188,28 @@ class PdfContent private constructor(private val reader: PdfReaderImpl) {
                 val action = reader.asDict(reader.resolve(dict["A"]))
                 when ((reader.resolve(action?.get("S")) as? PName)?.value) {
                     "GoTo" -> dest = action?.get("D")
+                    // The contents-page buttons of many documents are "next / previous / first / last page" actions.
+                    "Named" -> {
+                        val target = when ((reader.resolve(action?.get("N")) as? PName)?.value) {
+                            "NextPage" -> here + 1
+                            "PrevPage" -> here - 1
+                            "FirstPage" -> 0
+                            "LastPage" -> pages.size - 1
+                            else -> -1
+                        }
+                        if (target in pages.indices && target != here) out.add(PdfLink(rect, target, null))
+                    }
                     "URI" -> uri = (reader.resolve(action?.get("URI")) as? PString)?.bytes?.let { String(it, StandardCharsets.UTF_8) }?.trim()
                 }
             }
             if (uri != null) { if (uri.isNotEmpty()) out.add(PdfLink(rect, -1, uri)); continue }
             if (dest != null) {
-                val target = reader.pageOf(dest)
-                if (target >= 0) out.add(PdfLink(rect, target, null))
+                val target = reader.destinationOf(dest)
+                if (target != null) {
+                    val where = pages.getOrNull(target.page)
+                    val down = if (where != null) PdfDestinationMath.scrollFraction(target, where.box, where.rotate) else 0f
+                    out.add(PdfLink(rect, target.page, null, down))
+                }
             }
         }
         return out

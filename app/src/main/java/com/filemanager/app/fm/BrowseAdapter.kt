@@ -356,6 +356,7 @@ class BrowseAdapter(
         com.filemanager.app.storage.LocationKind.COMMON -> R.drawable.ic_common
         com.filemanager.app.storage.LocationKind.DRIVE -> R.drawable.ic_cloud
         com.filemanager.app.storage.LocationKind.DEVICE -> R.drawable.ic_devices
+        com.filemanager.app.storage.LocationKind.VAULT -> R.drawable.ic_lock
     }
 
     companion object {

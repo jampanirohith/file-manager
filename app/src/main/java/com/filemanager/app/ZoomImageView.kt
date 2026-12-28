@@ -51,6 +51,21 @@ class ZoomImageView @JvmOverloads constructor(
     var rotationQuarter = 0
         private set
 
+    /**
+     * Two fingers twisting turn the picture freely, around the point between them. Off unless set: a comic page must not turn by accident.
+     * Near a quarter turn the picture snaps straight when the fingers lift (see [TwistMath]); double-tap straightens a turned picture.
+     */
+    var rotateWithFingers = false
+
+    /** Free turn in degrees, clockwise, on top of [rotationQuarter]. 0 when the picture is straight. */
+    var freeAngle = 0f
+        private set
+
+    private var twistLast = 0f
+    private var twistTravelled = 0f
+    private var twisting = false
+    private var straightenAnimator: ValueAnimator? = null
+
     /** Called after a confirmed single tap (not the first half of a double tap). */
     var onSingleTap: (() -> Unit)? = null
 
@@ -149,7 +164,12 @@ class ZoomImageView @JvmOverloads constructor(
 
     /** The animation's last frame: land exactly on the target (and exactly centred at fit size). */
     private fun settleScale(target: Float) {
-        if (target <= 1.001f) resetZoom(false) else { userScale = target; applyMatrix() }
+        if (target <= 1.001f) {
+            if (abs(freeAngle) > 0.5f) {
+                // Back to the fitted size, but keep the turn the person made: only the zoom and the pan go.
+                userScale = 1f; userMatrix.reset(); userMatrix.postRotate(freeAngle, width / 2f, height / 2f); applyMatrix()
+            } else resetZoom(false)
+        } else { userScale = target; applyMatrix() }
     }
 
     private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
@@ -170,6 +190,8 @@ class ZoomImageView @JvmOverloads constructor(
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
+            // A picture that was turned by hand is put straight first; the next double-tap zooms as usual.
+            if (abs(freeAngle) > 0.5f) { straightenTo(0f); return true }
             if (userScale > 1.05f) animateScaleTo(1f, width / 2f, height / 2f) else animateScaleTo(2.5f, e.x, e.y)
             return true
         }
@@ -200,7 +222,7 @@ class ZoomImageView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val detail = detailBitmap ?: return
-        if (rotationQuarter != 0 || detail.isRecycled) return
+        if (rotationQuarter != 0 || abs(freeAngle) > 0.01f || detail.isRecycled) return
         canvas.save()
         canvas.concat(imageMatrix)
         canvas.drawBitmap(detail, null, detailRect, detailPaint)
@@ -209,6 +231,7 @@ class ZoomImageView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         zoomAnimator?.cancel()
+        straightenAnimator?.cancel()
         removeCallbacks(detailRunnable)
         super.onDetachedFromWindow()
     }
@@ -224,7 +247,7 @@ class ZoomImageView @JvmOverloads constructor(
     private fun scheduleDetail() {
         val source = detailSource ?: return
         val d = drawable ?: return
-        if (rotationQuarter != 0 || d.intrinsicWidth <= 0 || width <= 0) { if (detailBitmap != null) clearDetail(); return }
+        if (rotationQuarter != 0 || abs(freeAngle) > 0.01f || d.intrinsicWidth <= 0 || width <= 0) { if (detailBitmap != null) clearDetail(); return }
         val values = FloatArray(9)
         imageMatrix.getValues(values)
         val screenPerDrawable = values[Matrix.MSCALE_X]
@@ -312,6 +335,7 @@ class ZoomImageView @JvmOverloads constructor(
         tracker?.addMovement(event)
         gestureDetector.onTouchEvent(event)
         scaleDetector.onTouchEvent(event)
+        if (rotateWithFingers) twist(event)
 
         val pannable = canPan()
         // Only gestures this view really owns lock its parent out. A drag that cannot pan (the picture fits) must stay open to a scrolling
@@ -347,7 +371,7 @@ class ZoomImageView @JvmOverloads constructor(
                             val edgeOk = if (tx < 0) downAtRightEdge else downAtLeftEdge
                             dragMode = when {
                                 pagingEnabled && sideways && edgeOk -> DRAG_PAGE
-                                onDismissDrag != null && userScale <= 1.05f && ty > 0 && abs(ty) > abs(tx) * 1.2f -> DRAG_DISMISS
+                                onDismissDrag != null && userScale <= 1.05f && abs(freeAngle) < 0.5f && ty > 0 && abs(ty) > abs(tx) * 1.2f -> DRAG_DISMISS
                                 else -> DRAG_PAN
                             }
                         }
@@ -400,6 +424,8 @@ class ZoomImageView @JvmOverloads constructor(
     }
 
     fun resetZoom(@Suppress("UNUSED_PARAMETER") animate: Boolean) {
+        straightenAnimator?.cancel()
+        twisting = false; freeAngle = 0f
         userScale = 1f
         userMatrix.reset()
         fitBaseMatrix()
@@ -459,6 +485,80 @@ class ZoomImageView @JvmOverloads constructor(
         onZoomChanged?.invoke(userScale)
     }
 
+    // ---- Turning with two fingers ----------------------------------------------------------------------
+
+    private fun pairAngle(e: MotionEvent): Float =
+        Math.toDegrees(kotlin.math.atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble())).toFloat()
+
+    private fun twist(e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
+                straightenAnimator?.cancel()
+                twistLast = pairAngle(e); twistTravelled = 0f; twisting = false
+            } else twisting = false
+            MotionEvent.ACTION_MOVE -> if (e.pointerCount == 2) {
+                val now = pairAngle(e)
+                val d = TwistMath.delta(twistLast, now)
+                twistLast = now
+                if (!twisting) {
+                    // Pinching to zoom wobbles the fingers a little: the picture starts to follow only after a deliberate turn.
+                    twistTravelled += d
+                    if (abs(twistTravelled) >= TwistMath.START_DEGREES) { twisting = true; parent?.requestDisallowInterceptTouchEvent(true) }
+                } else if (d != 0f) {
+                    val fx = (e.getX(0) + e.getX(1)) / 2f
+                    val fy = (e.getY(0) + e.getY(1)) / 2f
+                    userMatrix.postRotate(d, fx, fy)
+                    freeAngle = TwistMath.normalise(freeAngle + d)
+                    applyMatrix()
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (twisting) {
+                twisting = false
+                settleTwist()
+            }
+        }
+    }
+
+    /** After a twist: a picture left near a quarter turn is straightened to it; otherwise it stays where the fingers put it. */
+    private fun settleTwist() {
+        val target = TwistMath.snapTarget(freeAngle)
+        if (target != null) straightenTo(target)
+    }
+
+    /** Turns the picture the rest of the way to [target] degrees (a multiple of 90) around the middle of the view. */
+    private fun straightenTo(target: Float) {
+        straightenAnimator?.cancel()
+        val start = freeAngle
+        val delta = TwistMath.normalise(target - start)
+        if (abs(delta) < 0.01f) { finishTurn(target); return }
+        var applied = 0f
+        straightenAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 160
+            interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
+            addUpdateListener {
+                val now = delta * (it.animatedValue as Float)
+                userMatrix.postRotate(now - applied, width / 2f, height / 2f)
+                applied = now
+                freeAngle = TwistMath.normalise(start + now)
+                applyMatrix()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: android.animation.Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: android.animation.Animator) { if (!cancelled && straightenAnimator === animation) finishTurn(target) }
+            })
+            start()
+        }
+    }
+
+    /** The turn has ended at [target]. A picture that is not zoomed in takes it as a proper quarter turn, so it is fitted to the screen again. */
+    private fun finishTurn(target: Float) {
+        if (userScale <= 1.05f) {
+            rotationQuarter = (((rotationQuarter + target.toInt()) % 360) + 360) % 360
+            resetZoom(false)
+        } else { freeAngle = TwistMath.normalise(target); applyMatrix() }
+    }
+
     /** Zoom in or out around the centre of the view (dock buttons). [factor] > 1 zooms in. */
     fun zoomBy(factor: Float) {
         animateScaleTo((userScale * factor).coerceIn(minUserScale, maxUserScale), width / 2f, height / 2f)
@@ -470,4 +570,35 @@ class ZoomImageView @JvmOverloads constructor(
 
     /** Current zoom relative to the fitted picture (1 = fitted). */
     val zoomLevel: Float get() = userScale
+}
+
+/** The arithmetic of turning a picture with two fingers. Pure; unit tested. */
+object TwistMath {
+    /** How far the fingers must have turned before the picture follows them. */
+    const val START_DEGREES = 8f
+    /** A picture within this many degrees of a quarter turn is straightened to it when the fingers lift. */
+    const val SNAP_DEGREES = 10f
+
+    /** The signed change from angle [from] to angle [to], each in degrees, taking the short way round (-180 to 180). */
+    fun delta(from: Float, to: Float): Float {
+        var d = to - from
+        while (d > 180f) d -= 360f
+        while (d <= -180f) d += 360f
+        return d
+    }
+
+    /** [degrees] brought into -180 (exclusive) to 180 (inclusive). */
+    fun normalise(degrees: Float): Float {
+        var d = degrees % 360f
+        if (d > 180f) d -= 360f
+        if (d <= -180f) d += 360f
+        return d
+    }
+
+    /** The multiple of 90 the picture snaps to from [angle], or null when it is too far from every quarter turn. */
+    fun snapTarget(angle: Float): Float? {
+        val a = normalise(angle)
+        val nearest = Math.round(a / 90f) * 90f
+        return if (abs(a - nearest) <= SNAP_DEGREES) normalise(nearest) else null
+    }
 }

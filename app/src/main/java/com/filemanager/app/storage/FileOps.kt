@@ -5,7 +5,7 @@ import java.util.Locale
 enum class ConflictPolicy { KEEP_BOTH, REPLACE, SKIP }
 
 /** Bytes moved so far out of the total (-1 when not yet counted), and the name being worked on. */
-class OpProgress(val totalBytes: Long, val doneBytes: Long, val currentName: String)
+class OpProgress(val totalBytes: Long, val doneBytes: Long, val currentName: String, val waiting: Boolean = false)
 
 /** Copy, move and delete between any two providers. Pure logic over [StorageProvider]; no Android types. */
 object FileOps {
@@ -28,6 +28,18 @@ object FileOps {
         }
     }
 
+    /**
+     * The bytes of [item] ready to read. A file of a place across a network (Drive, a paired phone) comes through a [ResumableInput], so a
+     * broken connection is waited out and the read continues from the same byte; for Drive the finished file is also checked against its
+     * MD5. [startAt] > 0 continues a partly saved file. Anything else is a plain stream.
+     */
+    fun openSource(
+        src: StorageProvider, item: StorageItem, cancel: CancelToken, net: NetworkWait, retry: RetryPolicy,
+        startAt: Long = 0L, onWait: (Boolean) -> Unit = {}
+    ): java.io.InputStream =
+        if (src.resumable && item.size >= 0) ResumableInput(src, item, cancel, net, retry, startAt, if (src.kind == LocationKind.DRIVE) item.revision else null, onWait)
+        else src.openRead(item.itemId)
+
     /** Total bytes of a file or of everything below a folder, for progress and for the free-space check. */
     fun sizeOf(p: StorageProvider, item: StorageItem, cancel: CancelToken): Long {
         cancel.check()
@@ -43,14 +55,15 @@ object FileOps {
      */
     fun copy(
         src: StorageProvider, item: StorageItem, dst: StorageProvider, dstParentId: String,
-        policy: ConflictPolicy, cancel: CancelToken, progress: (OpProgress) -> Unit = {}
+        policy: ConflictPolicy, cancel: CancelToken,
+        net: NetworkWait = NetworkWait.NONE, retry: RetryPolicy = RetryPolicy(), progress: (OpProgress) -> Unit = {}
     ): StorageItem? {
         val total = sizeOf(src, item, cancel)
         if (src.id == dst.id && item.isDirectory && dst.pathChain(dstParentId).any { it.itemId == item.itemId }) {
             throw StorageException(StorageException.Kind.INVALID, "A folder can't be copied into itself")
         }
         val state = longArrayOf(0L)
-        return copyInto(src, item, dst, dstParentId, policy, cancel, total, state, progress, HashMap())
+        return copyInto(src, item, dst, dstParentId, policy, cancel, total, state, progress, HashMap(), net, retry)
     }
 
     /**
@@ -63,7 +76,7 @@ object FileOps {
     private fun copyInto(
         src: StorageProvider, item: StorageItem, dst: StorageProvider, parentId: String, policy: ConflictPolicy,
         cancel: CancelToken, total: Long, done: LongArray, progress: (OpProgress) -> Unit,
-        listings: HashMap<String, MutableList<StorageItem>>
+        listings: HashMap<String, MutableList<StorageItem>>, net: NetworkWait, retry: RetryPolicy
     ): StorageItem? {
         cancel.check()
         val existing = existingIn(dst, parentId, listings)
@@ -78,7 +91,7 @@ object FileOps {
             }
             if (target !== clash) existing.add(target)
             try {
-                for (child in src.listChildren(item.itemId)) copyInto(src, child, dst, target.itemId, policy, cancel, total, done, progress, listings)
+                for (child in src.listChildren(item.itemId)) copyInto(src, child, dst, target.itemId, policy, cancel, total, done, progress, listings, net, retry)
             } catch (e: StorageException) {
                 if (e.kind == StorageException.Kind.CANCELLED && clash == null) { runCatching { dst.delete(target.itemId) }; existing.remove(target) }
                 throw e
@@ -94,7 +107,7 @@ object FileOps {
         }
         val session = dst.openWrite(parentId, name, item.mime, item.modifiedAt)
         try {
-            src.openRead(item.itemId).use { input ->
+            openSource(src, item, cancel, net, retry) { waiting -> progress(OpProgress(total, done[0], item.name, waiting)) }.use { input ->
                 val buf = ByteArray(BUFFER)
                 while (true) {
                     cancel.check()
@@ -121,7 +134,8 @@ object FileOps {
      */
     fun move(
         src: StorageProvider, item: StorageItem, dst: StorageProvider, dstParentId: String,
-        policy: ConflictPolicy, cancel: CancelToken, progress: (OpProgress) -> Unit = {}
+        policy: ConflictPolicy, cancel: CancelToken,
+        net: NetworkWait = NetworkWait.NONE, retry: RetryPolicy = RetryPolicy(), progress: (OpProgress) -> Unit = {}
     ): StorageItem? {
         if (src.id == dst.id && item.parentId == dstParentId) return item
         if (src.id == dst.id && policy != ConflictPolicy.REPLACE) {
@@ -139,7 +153,7 @@ object FileOps {
                 }
             } else if (policy == ConflictPolicy.SKIP) return null
         }
-        val copied = copy(src, item, dst, dstParentId, policy, cancel, progress) ?: return null
+        val copied = copy(src, item, dst, dstParentId, policy, cancel, net, retry, progress) ?: return null
         if (!item.isDirectory && copied.size >= 0 && item.size >= 0 && copied.size != item.size) {
             runCatching { dst.delete(copied.itemId) }
             throw StorageException(StorageException.Kind.IO, "The copy of \"${item.name}\" is not the same size, so the original was kept")

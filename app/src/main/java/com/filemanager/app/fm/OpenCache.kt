@@ -48,7 +48,10 @@ object OpenCache {
             dir.mkdirs()
             val partial = File(dir, item.name + ".part")
             try {
-                provider.openRead(item.itemId).use { input ->
+                // A Drive file or a file of another phone is read through ResumableInput: a short break in the connection is waited out and
+                // the copy continues from the same byte, so a file that was nearly there does not fail on a bad moment.
+                val services = AppServices.get(context)
+                com.filemanager.app.storage.FileOps.openSource(provider, item, cancel, services.network, com.filemanager.app.storage.RetryPolicy.SHORT).use { input ->
                     partial.outputStream().use { out ->
                         val buf = ByteArray(256 * 1024)
                         var total = 0L

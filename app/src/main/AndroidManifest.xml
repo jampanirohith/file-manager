@@ -30,6 +30,25 @@
     <!-- A copy, move or delete keeps running in the background while the app is not on screen (one notification, with Cancel). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Keeps a long copy going with the screen off: a CPU lock and a Wi-Fi lock held only while a transfer runs. A normal permission. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Installing an app from an APK file. Android never installs silently: this only lets File Manager appear under "Install unknown apps"
+         and hand the file to the phone's own package installer, which asks for confirmation. Nothing is installed without that screen. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Storage analyzer. "See all apps" lets the list include system apps and every installed app (Android 11 and newer hide the others). It is
+         used only to show their names and sizes on the Apps tab; the list never leaves the phone. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
+    <!-- Lets the Apps tab show how much space each app, its data and its cache take. This is a special access: the person switches it on in
+         Android's own "Usage access" page, and File Manager asks for nothing else from it (no usage history is read). -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+    <!-- Lets "Uninstall" on the Apps tab start Android's own uninstall confirmation. Nothing is removed without that screen. -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+
+    <!-- The private vault opens with the phone's own fingerprint or screen lock. Android shows its own prompt; File Manager never sees the
+         fingerprint or the PIN. A normal permission, nothing to allow. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <!-- Paired devices (phone to phone on the same Wi-Fi) and Google Drive. No Bluetooth, no location, no camera permission: the QR code
          is read by Google's code scanner, which has its own camera access, and devices are found with mDNS on the local network. -->
@@ -83,6 +102,8 @@
         <service android:name=".fm.QuickAccessService" android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS" />
         <activity android:name=".fm.SettingsActivity" android:exported="false" />
         <activity android:name=".fm.TrashActivity" android:exported="false" />
+        <activity android:name=".analyzer.StorageAnalyzerActivity" android:exported="false" />
+        <activity android:name=".playlist.PlaylistsActivity" android:exported="false" />
         <!-- Add a device: show or scan a pairing code. -->
         <activity android:name=".fm.PairActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <!-- No screen: opens Google's account and consent screen for Drive and returns. -->

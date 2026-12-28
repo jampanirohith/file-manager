@@ -151,6 +151,23 @@ object ViewerStateStore {
             .apply()
     }
 
+    /** The reader's own bookmarks in this PDF (see [com.filemanager.app.pdf.PdfBookmarks]). */
+    fun pdfBookmarks(context: Context, uri: Uri): List<com.filemanager.app.pdf.PdfBookmark> =
+        com.filemanager.app.pdf.PdfBookmarks.decode(prefs(context).getString(bookmarkKey(uri), null))
+
+    /**
+     * Unlike the reading position, bookmarks are the reader's own work, so they are not forgotten with the position after months of not
+     * opening the file. The "_v1" ending keeps the key from looking like a per-document key to [StatePolicy.documentHash].
+     */
+    internal fun bookmarkKey(uri: Uri): String = "pdf_bookmarks_${keyFor(uri)}_v1"
+
+    fun savePdfBookmarks(context: Context, uri: Uri, list: List<com.filemanager.app.pdf.PdfBookmark>) {
+        val key = bookmarkKey(uri)
+        val editor = prefs(context).edit()
+        if (list.isEmpty()) editor.remove(key) else editor.putString(key, com.filemanager.app.pdf.PdfBookmarks.encode(list))
+        editor.apply()
+    }
+
     /** Page layout, shared by every PDF: 0 = relative page sizes (default), 1 = fit width, 2 = fit page. */
     // Versioned key intentionally resets the pre-dock reader's persisted Fit width choice once. Relative page
 

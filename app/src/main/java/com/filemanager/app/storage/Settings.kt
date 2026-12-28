@@ -18,6 +18,19 @@ class MapKeyValueStore : KeyValueStore {
 
 enum class ViewMode { LIST, GRID }
 
+/** The appearance of the whole app. Dark is the default; System follows the phone's own dark mode. */
+enum class ThemeChoice(val label: String, val detail: String) {
+    DARK("Dark", "True black"),
+    LIGHT("Light", "White surfaces"),
+    SYSTEM("Follow system", "Matches the phone");
+
+    companion object {
+        const val KEY = "fm.theme"
+        /** A stored value (or nothing, or something corrupt) as a choice. Unknown values give the default, Dark. */
+        fun parse(stored: String?): ThemeChoice = values().firstOrNull { it.name == stored } ?: DARK
+    }
+}
+
 /** What the file manager remembers between launches. Every value has a safe default and survives a corrupt stored value. */
 class FmSettings(private val store: KeyValueStore) {
 
@@ -32,6 +45,16 @@ class FmSettings(private val store: KeyValueStore) {
     var showHidden: Boolean
         get() = store.getBoolean(KEY_HIDDEN, false)
         set(v) = store.putBoolean(KEY_HIDDEN, v)
+
+    /** Dark, light or follow the phone. Applied by [com.filemanager.app.UvTheme.apply], which also recreates the open screens. */
+    var themeChoice: ThemeChoice
+        get() = ThemeChoice.parse(store.getString(ThemeChoice.KEY, null))
+        set(v) = store.putString(ThemeChoice.KEY, v.name)
+
+    /** How soon the private vault locks itself after File Manager is left. */
+    var vaultLockAfter: com.filemanager.app.vault.LockAfter
+        get() = com.filemanager.app.vault.LockAfter.parse(store.getString(com.filemanager.app.vault.LockAfter.KEY, null))
+        set(v) = store.putString(com.filemanager.app.vault.LockAfter.KEY, v.name)
 
     /** Search every location instead of only the one being browsed. */
     var searchAllLocations: Boolean

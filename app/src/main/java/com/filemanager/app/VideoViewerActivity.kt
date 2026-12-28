@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.content.Intent
 import android.content.IntentFilter
+import com.filemanager.app.fm.AppServices
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -27,6 +28,7 @@ import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.util.Rational
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -160,6 +162,19 @@ class VideoViewerActivity : AppCompatActivity() {
     /** Repeat: off, all videos of the queue, or this one. Remembered for videos in general. */
     private var loopMode = VideoLogic.LoopMode.OFF
 
+    /** A-B repeat: marked from the "More" part of the settings sheet or the small pill that appears once A is marked. */
+    private val abLoop = VideoLogic.AbLoop()
+    private lateinit var abPill: TextView
+
+    /** The speed to go back to when a finger held on the picture (2× speed) lifts; null when not holding. */
+    private var holdRestoreRate: Float? = null
+
+    /** The player's own volume in percent: 100 is normal, up to 200 when the volume was swiped past the phone's maximum. */
+    private var boostPercent = 100
+
+    /** Set when the videos came from a saved playlist; shown beside the position in the queue. */
+    private var playlistName: String? = null
+
     // tap-to-skip accumulation
     private val skipAccumulator = VideoLogic.SeekAccumulator()
     private var skipActive = false
@@ -178,7 +193,7 @@ class VideoViewerActivity : AppCompatActivity() {
     private val ticker = object : Runnable {
         override fun run() {
             tick()
-            handler.postDelayed(this, 500)
+            handler.postDelayed(this, if (abLoop.state == VideoLogic.AbLoop.State.ACTIVE) 100L else 500L)
         }
     }
     private val autoHide = Runnable {
@@ -224,14 +239,23 @@ class VideoViewerActivity : AppCompatActivity() {
         override fun onTracksChanged() { sheet.refresh() }
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        // The picture is on black, so the controls are always light-on-dark here, whatever the app appearance is.
+    /**
+     * The picture is on black, so the controls are light-on-dark here whatever the app's appearance is (as in VLC). The mode is set before
+     * the base context is attached: setting it later (in onCreate) makes AppCompat recreate the screen, and on the light appearance it
+     * would do so again and again.
+     */
+    override fun attachBaseContext(newBase: android.content.Context) {
         delegate.localNightMode = androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
+        super.attachBaseContext(newBase)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val first = ViewerUtils.incomingUri(intent) ?: run { finish(); return }
         val (items, index) = ViewerRouter.collectionOf(intent)
         queue = if (items.isEmpty()) listOf(first) else items
         queueIndex = index.coerceIn(0, queue.size - 1)
+        playlistName = intent.getStringExtra(com.filemanager.app.playlist.PlaylistPlayer.EXTRA_PLAYLIST_NAME)
         uri = queue[queueIndex]
         fileName = FileTypeDetector.getFileName(this, uri) ?: "Video"
 
@@ -289,7 +313,7 @@ class VideoViewerActivity : AppCompatActivity() {
         loadingBox.addView(loadingAction, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(14) })
         frame.addView(loadingBox, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
 
-        // Controls, laid out like VLC: a fade from black at the top (back, name, subtitles, menu) and at the bottom (seek bar, then one
+        // Controls, laid out like VLC: a fade from black at the top (back, name, menu) and at the bottom (seek bar, then one
         // row of flat icons: lock, previous / back / play / forward / next, settings). Nothing boxes the picture in.
         toolbar = ViewerUi.toolbar(
             this, fileName, ViewerUtils.isDarkTheme(this),
@@ -299,7 +323,6 @@ class VideoViewerActivity : AppCompatActivity() {
             onInfo = { ViewerUtils.showFileInfo(this, uri, playbackDetails()) },
             onOpenWith = { ViewerUtils.openWithAnotherApp(this, uri, FileTypeDetector.mimeForName(fileName)) },
             onSaveToDownloads = { ViewerUtils.saveToDownloads(this, uri, fileName) },
-            actions = listOf(ToolbarAction("Subtitles", R.drawable.ic_subtitles) { openSubtitles() }),
             transparent = true
         )
         chrome = VideoChrome(this, toolbar, queue.size, VideoChrome.Callbacks(
@@ -393,6 +416,18 @@ class VideoViewerActivity : AppCompatActivity() {
         }
         frame.addView(tapFeedback, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL or Gravity.START).apply { marginStart = dp(56) })
 
+        // A-B repeat: a small pill that shows the loop and finishes it with one tap (mark B, or turn the loop off).
+        abPill = TextView(this).apply {
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(ViewerUtils.FOREGROUND)
+            background = ViewerUi.overlayBackground(this@VideoViewerActivity, 20)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            visibility = View.GONE
+            setOnClickListener { abPillTapped() }
+        }
+        frame.addView(abPill, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { topMargin = dp(88); marginEnd = dp(16) })
+
         // Resume hint with a way back to the start.
         resumeHint = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -455,7 +490,8 @@ class VideoViewerActivity : AppCompatActivity() {
 
     private fun subtitleLine(): String {
         val base = ViewerUtils.subtitleFor(this, uri, fileName)
-        return if (queue.size > 1) "${queueIndex + 1} of ${queue.size} · $base" else base
+        val list = playlistName?.let { "$it · " }.orEmpty()
+        return if (queue.size > 1) "$list${queueIndex + 1} of ${queue.size} · $base" else base
     }
 
     /**
@@ -529,12 +565,14 @@ class VideoViewerActivity : AppCompatActivity() {
         lp(brightnessBar).marginStart = dp(20) + l
         lp(lockHint).marginEnd = dp(24) + r
         lp(feedback).topMargin = dp(88) + t
+        lp(abPill).topMargin = dp(88) + t
+        lp(abPill).marginEnd = dp(16) + r
         lp(previewCard).bottomMargin = dp(150) + b
         lp(resumeHint).bottomMargin = dp(150) + b
         val tl = lp(tapFeedback)
         if (tl.gravity and Gravity.START == Gravity.START) tl.marginStart = dp(56) + l else tl.marginEnd = dp(56) + r
         errorPanel.setPadding(dp(32) + l, dp(32) + t, dp(32) + r, dp(32) + b)
-        for (v in listOf(volumeBar, brightnessBar, lockHint, feedback, previewCard, resumeHint, tapFeedback, errorPanel)) v.requestLayout()
+        for (v in listOf(volumeBar, brightnessBar, lockHint, feedback, abPill, previewCard, resumeHint, tapFeedback, errorPanel)) v.requestLayout()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -621,6 +659,12 @@ class VideoViewerActivity : AppCompatActivity() {
         private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean = true
 
+            override fun onLongPress(e: MotionEvent) {
+                // Press and hold: play at twice the speed for as long as the finger stays down (the touch-up below restores it).
+                if (locked || mode != 0 || !engine.isPlaying()) return
+                beginHoldSpeed()
+            }
+
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 // A tap right after a double-tap keeps skipping, like a streaming player; otherwise it shows or hides the controls.
                 if (skipActive && !locked && sideOf(e.x) != 0) skipTap(sideOf(e.x)) else toggleControls()
@@ -647,7 +691,7 @@ class VideoViewerActivity : AppCompatActivity() {
                         else -> 2
                     }
                     level = when (mode) {
-                        2 -> currentVolumeFraction()
+                        2 -> VideoLogic.VolumeBoost.level(currentVolumeFraction(), boostPercent)
                         3 -> currentBrightness()
                         else -> 0f
                     }
@@ -662,9 +706,10 @@ class VideoViewerActivity : AppCompatActivity() {
                         showSeekPreview(target)
                     }
                     2 -> {
-                        level = (level + distanceY / height * 1.3f).coerceIn(0f, 1f)
-                        setVolumeFraction(level)
+                        level = VideoLogic.VolumeBoost.drag(level, distanceY / height)
+                        setVolumeLevel(level)
                         showLevel(volumeBar, level)
+                        showFeedback("Volume " + VideoLogic.VolumeBoost.percent(level) + "%")
                     }
                     3 -> {
                         level = (level + distanceY / height * 1.3f).coerceIn(0.02f, 1f)
@@ -679,6 +724,7 @@ class VideoViewerActivity : AppCompatActivity() {
         override fun onTouchEvent(event: MotionEvent): Boolean {
             detector.onTouchEvent(event)
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                endHoldSpeed()
                 if (mode == 1) {
                     if (event.actionMasked == MotionEvent.ACTION_UP && scrubDeltaMs != 0L && seekable) {
                         val target = VideoLogic.clampPosition(scrubBase + scrubDeltaMs, durationMs)
@@ -706,6 +752,90 @@ class VideoViewerActivity : AppCompatActivity() {
         val audio = getSystemService(AUDIO_SERVICE) as AudioManager
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, (fraction * max).toInt().coerceIn(0, max), 0)
+    }
+
+    /** Sets volume for a level from 0 to 2: the phone's own volume up to 1, then the player amplifies up to 200%. */
+    private fun setVolumeLevel(level: Float) {
+        val split = VideoLogic.VolumeBoost.split(level)
+        setVolumeFraction(split.system)
+        if (split.percent != boostPercent) {
+            boostPercent = split.percent
+            engine.setVolumePercent(boostPercent)
+        }
+        volumeBar.setBoosted(boostPercent > 100)
+    }
+
+    /** The phone's volume buttons take the boost back down first, so pressing "volume down" always makes it quieter. */
+    private fun lowerBoostWithKey(): Boolean {
+        if (boostPercent <= 100) return false
+        val next = (boostPercent - 10).coerceAtLeast(100)
+        val level = VideoLogic.VolumeBoost.level(1f, next)
+        setVolumeLevel(level)
+        showLevel(volumeBar, level)
+        showFeedback("Volume $next%")
+        return true
+    }
+
+    private fun beginHoldSpeed() {
+        if (holdRestoreRate != null) return
+        val before = engine.rate()
+        holdRestoreRate = before
+        engine.setRate(VideoLogic.holdSpeed(before))
+        feedback.text = VideoLogic.formatSpeed(VideoLogic.holdSpeed(before)) + " speed"
+        feedback.visibility = View.VISIBLE
+        handler.removeCallbacks(hideFeedback)
+        handler.removeCallbacks(autoHide)
+        feedback.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+    }
+
+    private fun endHoldSpeed() {
+        val back = holdRestoreRate ?: return
+        holdRestoreRate = null
+        engine.setRate(back)
+        feedback.visibility = View.GONE
+        scheduleAutoHide()
+    }
+
+    // ---- A-B repeat -----------------------------------------------------------------------------------------
+
+    private fun currentPosition(): Long = engine.time().takeIf { it >= 0 } ?: positionMs
+
+    /** What the "A–B repeat" row does: mark A, then B, then switch the loop off. */
+    private fun abStep() {
+        when (abLoop.state) {
+            VideoLogic.AbLoop.State.OFF -> {
+                abLoop.setA(currentPosition())
+                showFeedback("A marked at " + VideoLogic.formatTime(abLoop.a) + ". Play to where it should end.")
+            }
+            VideoLogic.AbLoop.State.A_SET -> markB()
+            VideoLogic.AbLoop.State.ACTIVE -> { abLoop.clear(); showFeedback("A–B repeat off") }
+        }
+        updateAbPill()
+    }
+
+    private fun markB() {
+        val at = minOf(currentPosition(), abLoop.latestB(durationMs))
+        if (abLoop.setB(at)) showFeedback("Repeating " + abLoop.summary())
+        else showFeedback("B must be a little after A")
+    }
+
+    private fun abPillTapped() {
+        when (abLoop.state) {
+            VideoLogic.AbLoop.State.A_SET -> markB()
+            VideoLogic.AbLoop.State.ACTIVE -> { abLoop.clear(); showFeedback("A–B repeat off") }
+            VideoLogic.AbLoop.State.OFF -> Unit
+        }
+        updateAbPill()
+    }
+
+    private fun updateAbPill() {
+        if (!::abPill.isInitialized) return
+        abPill.text = when (abLoop.state) {
+            VideoLogic.AbLoop.State.OFF -> ""
+            VideoLogic.AbLoop.State.A_SET -> "A " + VideoLogic.formatTime(abLoop.a) + "  ·  tap to mark B"
+            VideoLogic.AbLoop.State.ACTIVE -> "A–B " + VideoLogic.formatTime(abLoop.a) + " to " + VideoLogic.formatTime(abLoop.b) + "  ·  tap to stop"
+        }
+        abPill.visibility = if (abLoop.state == VideoLogic.AbLoop.State.OFF) View.GONE else View.VISIBLE
     }
 
     private fun currentBrightness(): Float {
@@ -883,6 +1013,7 @@ class VideoViewerActivity : AppCompatActivity() {
         if (state != VlcEngine.State.PLAYING && videoW <= 0) return
         prefsApplied = true
         engine.setRate(ViewerStateStore.videoSpeed(this, uri))
+        if (boostPercent != 100) engine.setVolumePercent(boostPercent)
         engine.setAspect(aspect)
         if (subtitleDelayMs != 0L) engine.setSubtitleDelayMs(subtitleDelayMs)
     }
@@ -920,7 +1051,15 @@ class VideoViewerActivity : AppCompatActivity() {
             loadingLabel.text = if (state == VlcEngine.State.OPENING) "Still opening… this file may be large or slow to read." else "Still buffering…"
             loadingAction.visibility = View.VISIBLE
         }
+        checkAbLoop()
         persistPosition(force = false)
+    }
+
+    /** Jumps back to A once playback reaches B. Checked ten times a second while a loop is running, so it lands close to B. */
+    private fun checkAbLoop() {
+        if (abLoop.state != VideoLogic.AbLoop.State.ACTIVE || !seekable || state != VlcEngine.State.PLAYING) return
+        val target = abLoop.jumpTarget(engine.time(), SystemClock.uptimeMillis())
+        if (target >= 0) engine.seekTo(target)
     }
 
     private fun persistPosition(force: Boolean) {
@@ -946,6 +1085,8 @@ class VideoViewerActivity : AppCompatActivity() {
     private fun startCurrent(resume: Boolean) {
         positionMs = 0; durationMs = 0; videoW = 0; videoH = 0
         prefsApplied = false
+        endHoldSpeed()
+        abLoop.clear(); updateAbPill()
         skipActive = false; skipTotal = 0; skipAccumulator.reset()
         handler.removeCallbacks(commitSkip)
         thumbDisabled = false
@@ -999,7 +1140,6 @@ class VideoViewerActivity : AppCompatActivity() {
 
     private fun openSettings() = openSheetAt(rootPage())
 
-    private fun openSubtitles() = openSheetAt(subtitlePage())
 
     /** The one place for every playback option, so the picture stays free of toolbars. */
     private fun rootPage() = SheetPanel.Page("Playback settings") {
@@ -1007,16 +1147,51 @@ class VideoViewerActivity : AppCompatActivity() {
             add(SheetPanel.Item.Heading("Playback"))
             add(SheetPanel.Item.Action(R.drawable.ic_speed, "Playback speed", VideoLogic.formatSpeed(engine.rate()), chevron = true) { sheet.push(speedPage()) })
             add(SheetPanel.Item.Action(if (loopMode == VideoLogic.LoopMode.ONE) R.drawable.ic_repeat_one else R.drawable.ic_repeat, "Repeat", loopMode.label, chevron = true) { sheet.push(repeatPage()) })
+            add(SheetPanel.Item.Action(R.drawable.ic_repeat, "A–B repeat", abLoop.summary(), detail = abDetail()) { abStep(); sheet.dismiss() })
             add(SheetPanel.Item.Heading("Picture"))
             add(SheetPanel.Item.Action(R.drawable.ic_aspect, "Fit or fill", aspect.label.substringBefore(" ("), chevron = true) { sheet.push(aspectPage()) })
             add(SheetPanel.Item.Action(R.drawable.ic_rotate, "Screen orientation", orientationLabel(orientationState), chevron = true) { sheet.push(orientationPage()) })
-            if (pipAvailable()) add(SheetPanel.Item.Action(R.drawable.ic_pip, "Picture in picture", detail = "Keep watching in a small window") { enterPip() })
+            if (pipAvailable()) add(SheetPanel.Item.Action(R.drawable.ic_pip, "Picture in picture", detail = null) { enterPip() })
             add(SheetPanel.Item.Heading("Subtitles and sound"))
             add(SheetPanel.Item.Action(R.drawable.ic_subtitles, "Subtitles", subtitleSummary(), chevron = true) { sheet.push(subtitlePage()) })
             // An audio track row only helps when there is more than one to choose from.
             if (engine.audioTracks().count { it.id != -1 } > 1) add(SheetPanel.Item.Action(R.drawable.ic_audio, "Audio track", audioSummary(), chevron = true) { sheet.push(audioPage()) })
-            add(SheetPanel.Item.Heading("Controls"))
-            add(SheetPanel.Item.Action(R.drawable.ic_lock, "Lock controls", detail = "Ignore touches until unlocked") { setLocked(true) })
+            add(SheetPanel.Item.Heading("More"))
+            add(SheetPanel.Item.Action(R.drawable.ic_lock, "Lock controls") { setLocked(true) })
+            add(SheetPanel.Item.Action(R.drawable.ic_list, "Queue", if (queue.size > 1) "${queueIndex + 1} of ${queue.size}" else "Only this video", chevron = true, enabled = queue.size > 1) { sheet.push(queuePage()) })
+            add(SheetPanel.Item.Action(R.drawable.ic_queue_add, "Save the queue as a playlist", detail = if (queue.size > 1) "${queue.size} videos" else "This video") { saveQueueAsPlaylist() })
+            add(SheetPanel.Item.Action(R.drawable.ic_video, "Playlists", detail = null) { sheet.dismiss(); startActivity(Intent(this@VideoViewerActivity, com.filemanager.app.playlist.PlaylistsActivity::class.java)) })
+        }
+    }
+
+    private fun abDetail(): String = when (abLoop.state) {
+        VideoLogic.AbLoop.State.OFF -> "Mark A, then B"
+        VideoLogic.AbLoop.State.A_SET -> "Mark B"
+        VideoLogic.AbLoop.State.ACTIVE -> "Tap to stop"
+    }
+
+    /** A short name for a queue entry without asking its provider (a long queue would make the sheet slow to open). */
+    private fun queueName(index: Int): String {
+        if (index == queueIndex) return fileName
+        val last = queue[index].lastPathSegment.orEmpty()
+        return last.substringAfterLast('/').substringAfterLast(':').ifBlank { "Video ${index + 1}" }
+    }
+
+    private fun queuePage() = SheetPanel.Page("Queue") {
+        queue.indices.map { i ->
+            SheetPanel.Item.Choice(queueName(i), i == queueIndex) {
+                if (i != queueIndex) stepQueue(i - queueIndex) else sheet.pop()
+            }
+        }
+    }
+
+    private fun saveQueueAsPlaylist() {
+        com.filemanager.app.playlist.PlaylistDialogs.askName(this, playlistName ?: "My videos") { name ->
+            val entries = queue.indices.map { i -> com.filemanager.app.playlist.PlaylistEntry(queue[i].toString(), queueName(i)) }
+            AppServices.get(this).playlists.put(
+                com.filemanager.app.playlist.Playlist(java.util.UUID.randomUUID().toString(), name, com.filemanager.app.playlist.MediaKind.VIDEO, entries)
+            )
+            Toast.makeText(this, "Saved the playlist \"$name\"", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1033,7 +1208,7 @@ class VideoViewerActivity : AppCompatActivity() {
 
     private fun audioPage() = SheetPanel.Page("Audio track") {
         val tracks = engine.audioTracks().filter { it.id != -1 }
-        if (tracks.isEmpty()) listOf(SheetPanel.Item.Note("This video has no separate audio tracks to choose from."))
+        if (tracks.isEmpty()) listOf(SheetPanel.Item.Note("No other audio tracks."))
         else {
             val current = engine.currentAudioTrack()
             tracks.map { t -> SheetPanel.Item.Choice(t.name, t.id == current) { engine.selectAudioTrack(t.id); sheet.pop() } }
@@ -1067,8 +1242,7 @@ class VideoViewerActivity : AppCompatActivity() {
 
     private fun repeatPage() = SheetPanel.Page("Repeat") {
         val modes = if (queue.size > 1) VideoLogic.LoopMode.values().toList() else listOf(VideoLogic.LoopMode.OFF, VideoLogic.LoopMode.ONE)
-        modes.map { m -> SheetPanel.Item.Choice(m.label, m == loopMode) { setLoopMode(m); sheet.pop() } } +
-            SheetPanel.Item.Note("Repeating a video starts it again from the beginning when it ends. All videos goes through the whole list and then starts over.")
+        modes.map { m -> SheetPanel.Item.Choice(m.label, m == loopMode) { setLoopMode(m); sheet.pop() } }
     }
 
     private fun orientationLabel(mode: Int) = when (mode) { 1 -> "Landscape"; 2 -> "Portrait"; else -> "Auto-rotate" }
@@ -1096,11 +1270,10 @@ class VideoViewerActivity : AppCompatActivity() {
         val current = engine.currentSubtitleTrack()
         out += SheetPanel.Item.Choice("Off", current == -1 || tracks.none { it.id == current }) { engine.selectSubtitleTrack(-1); sheet.refresh() }
         for (t in tracks) out += SheetPanel.Item.Choice(t.name, t.id == current) { engine.selectSubtitleTrack(t.id); sheet.refresh() }
-        if (tracks.isEmpty()) out += SheetPanel.Item.Note("No subtitles are inside this video. You can add a subtitle file below.")
+        if (tracks.isEmpty()) out += SheetPanel.Item.Note("No subtitles in this video.")
         out += SheetPanel.Item.Heading("Add subtitles")
         out += SheetPanel.Item.Action(R.drawable.ic_subtitles, "Load subtitle file…") { subtitlePicker.launch(arrayOf("*/*")) }
         out += SheetPanel.Item.Action(R.drawable.ic_folder_open, "Find a match in a folder…") { subtitleFolderPicker.launch(null) }
-        out += SheetPanel.Item.Note("Android only lets this app see files you pick. To match by name, choose the folder that holds the video and its subtitles.")
         out += SheetPanel.Item.Heading("Timing")
         out += SheetPanel.Item.Stepper(
             "Subtitle delay", { VideoLogic.formatDelay(subtitleDelayMs) },
@@ -1237,6 +1410,7 @@ class VideoViewerActivity : AppCompatActivity() {
     // ---- Keyboard / media keys -------------------------------------------------------------------------------
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && lowerBoostWithKey()) return true
         if (sheet.isShowing || locked) return super.onKeyDown(keyCode, event)
         when (keyCode) {
             KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_K, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { togglePlay(); return true }
@@ -1368,6 +1542,7 @@ class VideoViewerActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        endHoldSpeed()
         persistPosition(force = true)
         val closedFromPip = inPip()
         wasPlayingBeforeStop = engine.isPlaying() && !closedFromPip
@@ -1406,9 +1581,21 @@ private class LevelBar(context: Context, iconRes: Int) : View(context) {
     }
     private val rail = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x40FFFFFF }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UvPalette.from(context).accent }
+    private val boostColor = 0xFFFFB74D.toInt() // amber: the sound is past 100%
+    private val normalColor = UvPalette.from(context).accent
     private val icon = ViewerUi.icon(context, iconRes, 0xFFFFFFFF.toInt())
 
-    fun setLevel(value: Float) { level = value.coerceIn(0f, 1f); invalidate() }
+    /** [value] runs from 0 to 2: past 1 the bar stays full and changes colour, because the sound is being amplified. */
+    fun setLevel(value: Float) {
+        val v = value.coerceIn(0f, 2f)
+        level = v.coerceAtMost(1f)
+        setBoosted(v > 1f)
+    }
+
+    fun setBoosted(on: Boolean) {
+        val color = if (on) boostColor else normalColor
+        if (fill.color != color) { fill.color = color; invalidate() } else invalidate()
+    }
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()

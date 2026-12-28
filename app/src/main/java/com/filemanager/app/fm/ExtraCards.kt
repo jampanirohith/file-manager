@@ -27,6 +27,7 @@ class ExtraCards(
         fun addDrive()
         fun openLocation(storageId: String)
         fun setupCommon()
+        fun lockVault()
         fun syncNow()
     }
 
@@ -101,6 +102,21 @@ class ExtraCards(
     fun cards(): List<HomeCardModel> {
         val hub = services.hubOrNull
         val out = ArrayList<HomeCardModel>()
+
+        // The private vault: always offered, so it can be set up from here. Locked, it shows only that; the number of files is not revealed.
+        run {
+            val vault = services.vault
+            val label = "Private vault"
+            val open = { actions.openLocation(com.filemanager.app.vault.VaultProvider.ID) }
+            out += when {
+                !vault.exists() -> HomeCardModel(com.filemanager.app.vault.VaultProvider.ID, label, R.drawable.ic_lock, "Set up", status = "Not set up", onClick = open)
+                vault.isUnlocked -> HomeCardModel(
+                    com.filemanager.app.vault.VaultProvider.ID, label, R.drawable.ic_unlock, "Open", status = "Unlocked", onClick = open,
+                    onLongClick = { actions.lockVault() }
+                )
+                else -> HomeCardModel(com.filemanager.app.vault.VaultProvider.ID, label, R.drawable.ic_lock, "Locked", status = "Tap to unlock", onClick = open)
+            }
+        }
 
         // Common Storage
         out += when {

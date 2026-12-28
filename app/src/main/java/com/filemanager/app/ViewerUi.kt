@@ -201,10 +201,13 @@ object ViewerUi {
     fun edgeToEdge(activity: Activity) {
         UvTheme.refresh(activity)
         WindowCompat.setDecorFitsSystemWindows(activity.window, false)
-        // The canvas is always black, so the clock and gesture bar are always light.
+        // Dark appearance: a black canvas, so the clock and gesture bar are light. Light appearance: dark icons on white.
         val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
+        controller.isAppearanceLightStatusBars = !UvTheme.palette.dark
+        controller.isAppearanceLightNavigationBars = !UvTheme.palette.dark
+        // A file opened from the private vault keeps its picture out of screenshots and the recent-apps screen.
+        val opened = activity.intent?.data
+        if (opened != null && opened.pathSegments?.firstOrNull() == "vault_open") activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     /**
@@ -490,7 +493,7 @@ object ViewerUi {
     class ChoiceOption(val label: String, @DrawableRes val iconRes: Int = 0, val detail: String? = null)
 
     /** Dialog buttons in the accent colour whatever the platform theme resolved to, so a button can never be dark on dark. Call after show(). */
-    private fun tintButtons(dialog: android.app.AlertDialog) {
+    fun tintButtons(dialog: android.app.AlertDialog) {
         val accent = UvPalette.from(dialog.context).accent
         for (which in intArrayOf(android.app.AlertDialog.BUTTON_POSITIVE, android.app.AlertDialog.BUTTON_NEGATIVE, android.app.AlertDialog.BUTTON_NEUTRAL)) dialog.getButton(which)?.setTextColor(accent)
     }
