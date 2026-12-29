@@ -16,6 +16,7 @@ import com.filemanager.app.storage.Category
 object CategoryStyle {
 
     @ColorRes fun colorRes(c: Category): Int = when (c) {
+        Category.GALLERY -> R.color.uv_cat_gallery
         Category.IMAGES -> R.color.uv_cat_images
         Category.VIDEOS -> R.color.uv_cat_videos
         Category.AUDIO -> R.color.uv_cat_audio
@@ -27,6 +28,7 @@ object CategoryStyle {
     }
 
     @DrawableRes fun glyphRes(c: Category): Int = when (c) {
+        Category.GALLERY -> R.drawable.ic_cat_gallery
         Category.IMAGES -> R.drawable.ic_cat_image
         Category.VIDEOS -> R.drawable.ic_cat_video
         Category.AUDIO -> R.drawable.ic_cat_audio

@@ -57,6 +57,23 @@ class TransferManagerTest {
         assertEquals("hello", File(bRoot, "x.txt").readText())
     }
 
+    @Test fun aFastCopyReportsItsProgressAFewTimesASecondNotAfterEveryBuffer() {
+        val big = File(aRoot, "big.bin")
+        big.outputStream().use { out -> val chunk = ByteArray(1 shl 20); repeat(48) { out.write(chunk) } }   // 192 buffers of 256 KB
+        val item = a.getItem(big.canonicalPath)!!
+        var reports = 0
+        val finished = CountDownLatch(1)
+        val l = object : TransferManager.Listener {
+            override fun onTransferChanged(status: TransferStatus) { if (status.state == TransferState.RUNNING) reports++; if (status.isFinished) finished.countDown() }
+        }
+        tm.addListener(l)
+        tm.submit(TransferRequest(TransferKind.COPY, a, listOf(item), b, b.rootId))
+        assertTrue("job did not finish", finished.await(30, TimeUnit.SECONDS))
+        tm.removeListener(l)
+        assertEquals(48L shl 20, File(bRoot, "big.bin").length())
+        assertTrue("$reports reports while 192 buffers were copied", reports < 60)
+    }
+
     @Test fun moveJobRemovesTheSource() {
         val i = put("x.txt", "hello")
         val s = await(tm.submit(TransferRequest(TransferKind.MOVE, a, listOf(i), b, b.rootId)))

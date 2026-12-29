@@ -48,6 +48,8 @@ object SelectionActions {
                         TransferService.start(activity)
                         Toast.makeText(activity, "Moving to the private vault…", Toast.LENGTH_SHORT).show()
                         done()
+                        // The vault locks again at once; the move keeps the key until the last file is stored.
+                        services.vault.lock(); vaultGate.applySecureFlag()
                     }
                 }
             }

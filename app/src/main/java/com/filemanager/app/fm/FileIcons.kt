@@ -7,6 +7,7 @@ import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -20,7 +21,7 @@ import com.filemanager.app.storage.Categories
 import com.filemanager.app.storage.Category
 
 /** How a file is drawn in a list: the page colour and either a short label ("PDF") or a glyph. Pure data, unit tested. */
-class IconSpec(@ColorInt val color: Int, val label: String?, @DrawableRes val glyph: Int = 0)
+data class IconSpec(@param:ColorInt val color: Int, val label: String?, @param:DrawableRes val glyph: Int = 0)
 
 object FileIcons {
 
@@ -59,31 +60,44 @@ object FileIcons {
         }
     }
 
-    fun page(context: Context, name: String): Drawable {
-        val spec = specFor(name)
-        return PageIcon(context, spec.color, spec.label, if (spec.glyph != 0) context.getDrawable(spec.glyph)?.mutate() else null)
+    fun page(context: Context, name: String): Drawable = page(context, specFor(name))
+
+    fun page(context: Context, spec: IconSpec): Drawable =
+        PageIcon(context, spec.color, spec.label, if (spec.glyph != 0) context.getDrawable(spec.glyph)?.mutate() else null)
+
+    /** The badge a folder of this name wears: an arrow on Download, a page on Documents, none on any other. */
+    fun badgeFor(name: String): FolderIcon.Badge = when (name.lowercase()) {
+        "download", "downloads" -> FolderIcon.Badge.DOWNLOAD
+        "documents" -> FolderIcon.Badge.DOCUMENT
+        else -> FolderIcon.Badge.NONE
     }
 
-    fun folder(context: Context, name: String = ""): Drawable {
-        val badge = when (name.lowercase()) {
-            "download", "downloads" -> FolderIcon.Badge.DOWNLOAD
-            "documents" -> FolderIcon.Badge.DOCUMENT
-            else -> FolderIcon.Badge.NONE
-        }
-        return FolderIcon(context, badge)
-    }
+    fun folder(context: Context, name: String = ""): Drawable = FolderIcon(context, badgeFor(name))
 }
 
-/** A coloured page with a folded corner and a short label or glyph, like the reference list. */
-class PageIcon(context: Context, @ColorInt private val color: Int, private val label: String?, private val glyph: Drawable?) : Drawable() {
+/**
+ * A coloured page with a folded corner and a short label or glyph, like the reference list. The outline is worked out once for the size it is
+ * given (not on every draw), and nothing is allocated while drawing, so a row that is drawn again while a list scrolls costs a few canvas calls.
+ */
+class PageIcon(context: Context, @param:ColorInt private val color: Int, private val label: String?, private val glyph: Drawable?) : Drawable() {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; this.color = this@PageIcon.color }
     private val fold = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; this.color = Color.WHITE; alpha = 0xC8 }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = Color.WHITE; typeface = com.filemanager.app.UvFont.semibold; textAlign = Paint.Align.CENTER }
     private val path = Path()
     private val foldPath = Path()
-    private val dim = ViewerUtils.dp(context, 1).toFloat()
+    private val corner = RectF()
+    private val width = ViewerUtils.dp(context, 40)
+    private val height = ViewerUtils.dp(context, 48)
+    /** False until the outline below has been made for the current bounds. */
+    private var laidOut = false
+    private var labelX = 0f
+    private var labelY = 0f
 
-    override fun draw(canvas: Canvas) {
+    override fun onBoundsChange(bounds: Rect) { laidOut = false }
+
+    private fun arc(l: Float, t: Float, r: Float, b: Float, start: Float) { corner.set(l, t, r, b); path.arcTo(corner, start, 90f) }
+
+    private fun layOut() {
         val b = bounds
         val h = minOf(b.height().toFloat(), b.width() * 1.32f)
         val w = h / 1.32f
@@ -98,37 +112,42 @@ class PageIcon(context: Context, @ColorInt private val color: Int, private val l
         path.lineTo(r - f, t)
         path.lineTo(r, t + f)
         path.lineTo(r, btm - rad)
-        path.arcTo(RectF(r - 2 * rad, btm - 2 * rad, r, btm), 0f, 90f)
+        arc(r - 2 * rad, btm - 2 * rad, r, btm, 0f)
         path.lineTo(l + rad, btm)
-        path.arcTo(RectF(l, btm - 2 * rad, l + 2 * rad, btm), 90f, 90f)
+        arc(l, btm - 2 * rad, l + 2 * rad, btm, 90f)
         path.lineTo(l, t + rad)
-        path.arcTo(RectF(l, t, l + 2 * rad, t + 2 * rad), 180f, 90f)
+        arc(l, t, l + 2 * rad, t + 2 * rad, 180f)
         path.close()
-        canvas.drawPath(path, fill)
         foldPath.reset()
         foldPath.moveTo(r - f, t); foldPath.lineTo(r - f, t + f); foldPath.lineTo(r, t + f); foldPath.close()
-        canvas.drawPath(foldPath, fold)
         if (label != null) {
             val size = when { label.length <= 3 -> w * 0.27f; label.length == 4 -> w * 0.22f; else -> w * 0.18f }
             text.textSize = size
-            canvas.drawText(label, l + w / 2, t + h * 0.66f + size * 0.33f - dim * 0.0f, text)
+            labelX = l + w / 2
+            labelY = t + h * 0.66f + size * 0.33f
         } else if (glyph != null) {
             val g = (w * 0.5f).toInt()
             val cx = (l + w / 2).toInt(); val cy = (t + h * 0.62f).toInt()
             glyph.setBounds(cx - g / 2, cy - g / 2, cx + g / 2, cy + g / 2)
-            glyph.draw(canvas)
         }
+        laidOut = true
+    }
+
+    override fun draw(canvas: Canvas) {
+        if (!laidOut) layOut()
+        canvas.drawPath(path, fill)
+        canvas.drawPath(foldPath, fold)
+        if (label != null) canvas.drawText(label, labelX, labelY, text) else glyph?.draw(canvas)
     }
 
     override fun setAlpha(alpha: Int) { fill.alpha = alpha; text.alpha = alpha }
     override fun setColorFilter(colorFilter: ColorFilter?) { fill.colorFilter = colorFilter }
     @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
-    override fun getIntrinsicWidth() = ViewerUtils.dp(ctx, 40)
-    override fun getIntrinsicHeight() = ViewerUtils.dp(ctx, 48)
-    private val ctx = context
+    override fun getIntrinsicWidth() = width
+    override fun getIntrinsicHeight() = height
 }
 
-/** The light-blue folder of the reference layout, with an optional badge (Download arrow, document). */
+/** The light-blue folder of the reference layout, with an optional badge (Download arrow, document). Nothing is allocated while it is drawn. */
 class FolderIcon(private val context: Context, private val badge: Badge = Badge.NONE) : Drawable() {
     enum class Badge { NONE, DOWNLOAD, DOCUMENT }
 
@@ -137,6 +156,11 @@ class FolderIcon(private val context: Context, private val badge: Badge = Badge.
     private val dash = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; alpha = 0x80; strokeCap = Paint.Cap.ROUND; strokeWidth = ViewerUtils.dp(context, 2).toFloat() }
     private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val rect = RectF()
+    private val width = ViewerUtils.dp(context, 48)
+    private val height = ViewerUtils.dp(context, 40)
+
+    private fun round(canvas: Canvas, l: Float, t: Float, r: Float, b: Float, radius: Float, paint: Paint) { rect.set(l, t, r, b); canvas.drawRoundRect(rect, radius, radius, paint) }
 
     override fun draw(canvas: Canvas) {
         val b = bounds
@@ -147,9 +171,9 @@ class FolderIcon(private val context: Context, private val badge: Badge = Badge.
         val r = b.right.toFloat()
         val btm = t + h
         val rad = h * 0.12f
-        canvas.drawRoundRect(RectF(l, t, l + w * 0.42f, t + h * 0.34f), rad, rad, back)
-        canvas.drawRoundRect(RectF(l, t + h * 0.1f, r, btm), rad, rad, back)
-        canvas.drawRoundRect(RectF(l, t + h * 0.26f, r, btm), rad, rad, front)
+        round(canvas, l, t, l + w * 0.42f, t + h * 0.34f, rad, back)
+        round(canvas, l, t + h * 0.1f, r, btm, rad, back)
+        round(canvas, l, t + h * 0.26f, r, btm, rad, front)
         when (badge) {
             Badge.NONE -> canvas.drawLine(l + w * 0.14f, t + h * 0.44f, l + w * 0.26f, t + h * 0.44f, dash)
             Badge.DOWNLOAD -> {
@@ -164,7 +188,7 @@ class FolderIcon(private val context: Context, private val badge: Badge = Badge.
             Badge.DOCUMENT -> {
                 val cx = l + w / 2; val cy = t + h * 0.62f; val pw = h * 0.3f; val ph = h * 0.4f
                 badgePaint.color = 0xFF2F5BB7.toInt()
-                canvas.drawRoundRect(RectF(cx - pw / 2, cy - ph / 2, cx + pw / 2, cy + ph / 2), 2f, 2f, badgePaint)
+                round(canvas, cx - pw / 2, cy - ph / 2, cx + pw / 2, cy + ph / 2, 2f, badgePaint)
                 glyphPaint.strokeWidth = pw * 0.12f
                 canvas.drawLine(cx - pw * 0.28f, cy, cx + pw * 0.28f, cy, glyphPaint)
                 canvas.drawLine(cx - pw * 0.28f, cy + ph * 0.2f, cx + pw * 0.28f, cy + ph * 0.2f, glyphPaint)
@@ -175,6 +199,6 @@ class FolderIcon(private val context: Context, private val badge: Badge = Badge.
     override fun setAlpha(alpha: Int) { front.alpha = alpha; back.alpha = alpha }
     override fun setColorFilter(colorFilter: ColorFilter?) { front.colorFilter = colorFilter; back.colorFilter = colorFilter }
     @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
-    override fun getIntrinsicWidth() = ViewerUtils.dp(context, 48)
-    override fun getIntrinsicHeight() = ViewerUtils.dp(context, 40)
+    override fun getIntrinsicWidth() = width
+    override fun getIntrinsicHeight() = height
 }

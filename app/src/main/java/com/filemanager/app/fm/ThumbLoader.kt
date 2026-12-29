@@ -36,14 +36,18 @@ class ThumbLoader(context: Context, private val lookup: (String) -> StorageProvi
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     // The picture that was asked for last is the one on screen: a fast scroll must not wait for the rows it has already left behind.
-    private val pool = newestFirst(Runtime.getRuntime().availableProcessors().coerceIn(2, 4), "uv-thumbs")
-    private val remotePool = newestFirst(2, "uv-thumbs-remote")
+    // The pictures a screen is waiting for are made at the usual "background" priority (as image loaders do); at the lowest priority they were
+    // starved by the very scrolling they were made for, and a grid filled in slowly. Only the work done ahead of time (below) runs at the lowest.
+    private val pool = newestFirst(Runtime.getRuntime().availableProcessors().coerceIn(2, 4), "uv-thumbs", Thread.NORM_PRIORITY - 1)
+    private val remotePool = newestFirst(2, "uv-thumbs-remote", Thread.NORM_PRIORITY - 1)
     /** Makes the pictures a screen is likely to need next while the phone is idle (see [warm]); one thread, lowest priority. */
     private val warmPool = Executors.newSingleThreadExecutor(SafeThreads.factory("uv-thumbs-warm", Thread.MIN_PRIORITY))
     @Volatile private var warmGeneration = 0
     private val disk = ThumbDiskCache(File(appContext.cacheDir, "fm-thumbs"))
     private val resting = ConcurrentHashMap<String, Long>()
-    private val cache = object : LruCache<String, Thumb>((Runtime.getRuntime().maxMemory() / 12).toInt().coerceAtLeast(6 * 1024 * 1024)) {
+    // An eighth of the memory an app may use, the size Android's own guide for bitmap caches gives; a bigger one keeps a few screens of
+    // pictures, so scrolling back up does not decode them again.
+    private val cache = object : LruCache<String, Thumb>((Runtime.getRuntime().maxMemory() / 8).toInt().coerceIn(8 * 1024 * 1024, 64 * 1024 * 1024)) {
         override fun sizeOf(key: String, value: Thumb) = (value.bitmap?.byteCount ?: 64) + 64
     }
 
@@ -79,6 +83,8 @@ class ThumbLoader(context: Context, private val lookup: (String) -> StorageProvi
             val thumb = try { if (local != null) decodeLocal(item, local, sizePx) else decodeRemote(item, provider, sizePx) } catch (_: Throwable) { Thumb(null) }
             // A failed remote try is not remembered, so the next visit (the phone may be back) tries again.
             if (local != null || thumb.bitmap != null) cache.put(k, thumb)
+            // Uploads the pixels to the GPU here, on this thread, so the first frame that shows the picture does not stall on it.
+            thumb.bitmap?.prepareToDraw()
             main.post { if (stillWanted()) onReady(thumb) }
         }
     }
@@ -150,15 +156,32 @@ class ThumbLoader(context: Context, private val lookup: (String) -> StorageProvi
                 if (item.name.endsWith(".svg", true) || disk.has(imageKey(item, file, bucket))) false else { localImage(item, file, sizePx); true }
             }
             FileType.VIDEO -> if (disk.has(videoKey(item, file, bucket))) false else { videoFrame(item, file, sizePx); true }
+            // A song's cover is read from inside the file; one that has none leaves a one-byte note, so it is not looked into again either.
+            FileType.AUDIO -> if (disk.has(artKey(item.modifiedAt, item.size, file, bucket))) false else { songArt(item, file, sizePx); true }
             else -> false
         }
     }
 
+    private fun artKey(modifiedAt: Long, size: Long, file: File, bucket: Int) = "art|${file.path}|$modifiedAt|$size|$bucket"
+
+    /** What is kept on disk for a song that has no picture inside it: one byte, so the file is not opened again to find that out. */
+    private val NO_PICTURE = byteArrayOf(0)
+
     /** The cover of a song. Reading it opens the file, so it is kept on disk like a video frame. A song with no picture keeps its type icon. */
-    private fun songArt(item: StorageItem, file: File, sizePx: Int): Bitmap? {
-        val diskKey = "art|${file.path}|${item.modifiedAt}|${item.size}|${ThumbDiskCache.bucket(sizePx)}"
-        disk.get(diskKey)?.let { bytes -> ThumbDecoder.imageBytes(bytes, sizePx)?.let { return it } }
-        val art = ThumbDecoder.songArt(file, ThumbDiskCache.bucket(sizePx)) ?: return null
+    private fun songArt(item: StorageItem, file: File, sizePx: Int): Bitmap? = coverOf(file, item.modifiedAt, item.size, sizePx)
+
+    /** The cover of the song in [file] at about [sizePx] (the mini player at the bottom of Music). Blocking: call it off the main thread. */
+    fun songCover(file: File, sizePx: Int): Bitmap? = coverOf(file, file.lastModified(), file.length(), sizePx)
+
+    private fun coverOf(file: File, modifiedAt: Long, size: Long, sizePx: Int): Bitmap? {
+        val bucket = ThumbDiskCache.bucket(sizePx)
+        val diskKey = artKey(modifiedAt, size, file, bucket)
+        val saved = disk.get(diskKey)
+        if (saved != null && saved.size > 1) ThumbDecoder.imageBytes(saved, sizePx)?.let { return it }
+        // A saved one-byte note says the file holds no picture: only the folder's own cover picture is looked for (that answer is kept per folder).
+        val inside = if (saved != null) null else ThumbDecoder.audioArt(file.path, bucket)
+        val art = inside ?: ThumbDecoder.folderCover(file.parentFile)?.let { ThumbDecoder.image(it.path, bucket) }
+        if (art == null) { if (saved == null) disk.put(diskKey, NO_PICTURE); return null }
         disk.put(diskKey, ThumbDecoder.jpeg(art, 80))
         return ThumbDecoder.scaleDown(art, sizePx)
     }
@@ -210,9 +233,9 @@ class ThumbLoader(context: Context, private val lookup: (String) -> StorageProvi
 }
 
 /** A fixed pool whose waiting jobs run newest first (a job that is already running is not interrupted). */
-private fun newestFirst(threads: Int, name: String): java.util.concurrent.ExecutorService {
+private fun newestFirst(threads: Int, name: String, priority: Int = Thread.MIN_PRIORITY): java.util.concurrent.ExecutorService {
     val queue = object : java.util.concurrent.LinkedBlockingDeque<Runnable>() {
         override fun offer(e: Runnable): Boolean = offerFirst(e)
     }
-    return java.util.concurrent.ThreadPoolExecutor(threads, threads, 30, java.util.concurrent.TimeUnit.SECONDS, queue, SafeThreads.factory(name, Thread.MIN_PRIORITY)).apply { allowCoreThreadTimeOut(true) }
+    return java.util.concurrent.ThreadPoolExecutor(threads, threads, 30, java.util.concurrent.TimeUnit.SECONDS, queue, SafeThreads.factory(name, priority)).apply { allowCoreThreadTimeOut(true) }
 }

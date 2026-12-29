@@ -12,8 +12,8 @@ android {
         applicationId = "com.filemanager.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 20
-        versionName = "3.8"
+        versionCode = 23
+        versionName = "4.1"
 
         // LibVLC ships native libraries for every ABI; keep the ones real devices use to hold the APK size down.
         ndk {
@@ -25,9 +25,19 @@ android {
 
     buildTypes {
         release {
+            // Signed with the debug key, so a release build installs over a debug one and Google sign-in keeps working (its OAuth client
+            // is registered for that key's fingerprint). The release build is the fast one: it is not debuggable and it carries the baseline
+            // profile (src/main/baseline-prof.txt). Use your own key here to publish the app.
+            signingConfig = signingConfigs.getByName("debug")
             optimization {
                 enable = false
             }
+        }
+        // The debug build is what Android Studio's Run button installs, and Android runs a debuggable app with most of its optimisations
+        // off and without the baseline profile, so it felt slower than it is. It is not debuggable here, so Run gives the same speed as
+        // release (same key, so the two install over each other). To attach a debugger, set this to true.
+        debug {
+            isDebuggable = false
         }
     }
 

@@ -15,12 +15,11 @@ import com.google.android.gms.common.GoogleApiAvailability
 object DiagReport {
 
     fun build(context: Context, services: AppServices): String = buildString {
-        val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).let { it.versionName + " (" + it.longVersionCode + ")" } }.getOrDefault("?")
         val dm = context.resources.displayMetrics
-        appendLine("File Manager $version")
+        appendLine("File Manager")
         appendLine("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("Screen ${dm.widthPixels}x${dm.heightPixels} px = ${(dm.widthPixels / dm.density).toInt()}x${(dm.heightPixels / dm.density).toInt()} dp")
-        appendLine("Theme: " + if (com.filemanager.app.UvTheme.looksStale(context)) "DOES NOT MATCH this version. Files of an older version (res/values-night) are overriding the colours. Delete the folder app/src/main/res/values-night and rebuild." else "matches this version")
+        appendLine("Theme: " + if (com.filemanager.app.UvTheme.looksStale(context)) "colours are being overridden by leftover files in res/values-night. Delete that folder and rebuild." else "ok")
         appendLine("Access to files: ${AccessProbe.mode(context)}")
         appendLine("Local network permission: " + if (!LocalNetwork.needed) "not needed on this Android" else if (LocalNetwork.granted(context)) "granted" else "NOT granted")
         appendLine("Network: " + networkText(context))

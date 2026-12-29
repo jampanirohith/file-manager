@@ -36,7 +36,10 @@ class MainActivity : AppCompatActivity() {
     private var showLoadingRunnable: Runnable? = null
 
     /** What the worker decided: the viewers to start, a notice to show, and the first failure, if any. */
-    private class Plan(val launches: List<Intent>, val note: String?, val firstUri: Uri?, val failure: Throwable?)
+    private class Plan(val launches: List<Intent>, val note: String?, val firstUri: Uri?, val failure: Throwable?, val apk: Uri? = null, val apkName: String? = null)
+
+    /** True while an app package waits for the person to switch on "Allow from this source"; the install continues when Settings closes. */
+    private var waitingForInstallSwitch = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,6 +53,15 @@ class MainActivity : AppCompatActivity() {
         }
         // Also after a recreate (rotation while "Opening…" or an error was showing): the original Intent is still ours to act on.
         handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (waitingForInstallSwitch) {
+            waitingForInstallSwitch = false
+            ApkInstaller.resumePending(this) { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+            finish()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -103,6 +115,11 @@ class MainActivity : AppCompatActivity() {
 
     /** Worker thread. Decides what to start; touches providers but never the UI. */
     private fun plan(incoming: Intent, uris: List<Uri>): Plan {
+        // An app package is never shown here: it goes straight to the phone's installer.
+        if (incoming.action == Intent.ACTION_VIEW || uris.size == 1) {
+            val name = FileTypeDetector.getFileName(this, uris.first())
+            if (ApkInstaller.isPackage(name, incoming.type)) return Plan(emptyList(), null, uris.first(), null, apk = uris.first(), apkName = name ?: "app.apk")
+        }
         // Several pictures (or several videos) shared together are one collection to step through, not a pile of windows.
         // A VIEW that File Manager sent itself (through Android's "Open with") lists the folder's neighbours in ClipData in order:
         // keep that order, whatever the other items are, so the viewer starts on the tapped file at the right place.
@@ -154,6 +171,11 @@ class MainActivity : AppCompatActivity() {
     private fun deliver(token: Int, incoming: Intent, plan: Plan) {
         if (!generation.isCurrent(token) || isFinishing || isDestroyed) return
         cancelLoadingScreen()
+        plan.apk?.let { uri ->
+            ApkInstaller.openUri(this, uri, plan.apkName ?: "app.apk") { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+            if (ApkInstaller.isWaiting()) waitingForInstallSwitch = true else finish()
+            return
+        }
         var opened = 0
         var failure = plan.failure
         for (launch in plan.launches) {

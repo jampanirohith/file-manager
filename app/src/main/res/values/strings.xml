@@ -1,5 +1,8 @@
 <resources>
     <string name="app_name">File Manager</string>
+    <!-- The two entries File Manager adds to Android's share sheet. -->
+    <string name="share_view_label">View in File Manager</string>
+    <string name="share_save_label">Save to File Manager</string>
     <string name="playback_notification_channel">File Manager playback</string>
     <string name="widget_quick_access_label">Quick access</string>
     <string name="widget_quick_access_title">Quick access</string>

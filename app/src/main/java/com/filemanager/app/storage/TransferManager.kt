@@ -40,6 +40,9 @@ data class TransferStatus(
     val isFinished: Boolean get() = state == TransferState.DONE || state == TransferState.FAILED || state == TransferState.CANCELLED
 }
 
+/** The shortest time between two progress reports of a running copy (see [TransferManager]). */
+private const val PROGRESS_INTERVAL_MS = 200L
+
 /**
  * Runs copy / move / delete jobs one after another on a background thread and tells listeners about every change.
  * Listeners are called on the thread given as [notify] (the main thread in the app, direct in tests).
@@ -49,12 +52,19 @@ class TransferManager(
     /** Waits for the network when a copy from Drive or another phone loses its connection (see [ResumableInput]). */
     private val net: NetworkWait = NetworkWait.NONE,
     private val retry: RetryPolicy = RetryPolicy(),
+    /**
+     * Asked once for every location a job reads from or writes to, when the job is queued. What it returns is closed when the job is over
+     * (finished, failed or cancelled). The private vault uses it to keep its key until then.
+     */
+    private val guard: (StorageProvider) -> AutoCloseable? = { null },
     private val notify: (() -> Unit) -> Unit = { it() }
 ) {
     interface Listener { fun onTransferChanged(status: TransferStatus) }
 
-    private class Job(val id: Long, val request: TransferRequest) {
+    private class Job(val id: Long, val request: TransferRequest, private val holds: List<AutoCloseable> = emptyList()) {
         val cancel = CancelToken()
+        /** Lets go of what [guard] returned; safe to call more than once. */
+        fun releaseHolds() { holds.forEach { try { it.close() } catch (_: Exception) { } } }
         @Volatile var state = TransferState.QUEUED
         @Volatile var itemsDone = 0
         @Volatile var totalBytes = 0L
@@ -62,6 +72,9 @@ class TransferManager(
         @Volatile var current = ""
         @Volatile var message: String? = null
         @Volatile var waiting = false
+        /** When progress was last reported, and whether it said "waiting for the connection" (see [publishProgress]). Only the transfer thread touches these. */
+        var reportedAt = 0L
+        var reportedWaiting = false
         val failed = CopyOnWriteArrayList<String>()
         fun status() = TransferStatus(id, request.kind, state, request.items.size, itemsDone, totalBytes, doneBytes, current, message, failed.toList(), waiting)
     }
@@ -77,7 +90,8 @@ class TransferManager(
 
     /** Queues a job and returns its id. */
     fun submit(request: TransferRequest): Long {
-        val job = Job(ids.incrementAndGet(), request)
+        val holds = listOfNotNull(request.source, request.destination).distinctBy { it.id }.mapNotNull { try { guard(it) } catch (_: Exception) { null } }
+        val job = Job(ids.incrementAndGet(), request, holds)
         jobs += job
         publish(job)
         executor.execute { run(job) }
@@ -87,7 +101,7 @@ class TransferManager(
     fun cancel(id: Long) {
         val job = jobs.firstOrNull { it.id == id } ?: return
         job.cancel.cancel()
-        if (job.state == TransferState.QUEUED) { job.state = TransferState.CANCELLED; publish(job) }
+        if (job.state == TransferState.QUEUED) { job.state = TransferState.CANCELLED; job.releaseHolds(); publish(job) }
     }
 
     /** Queues a new job with the same input as a failed or cancelled one. */
@@ -107,7 +121,25 @@ class TransferManager(
         notify { listeners.forEach { it.onTransferChanged(s) } }
     }
 
+    /**
+     * Progress of a file being copied, at most [PROGRESS_INTERVAL_MS] apart. A copy reports after every 256 KB it moves, which on a fast
+     * card or on this phone's own storage is hundreds of times a second; every report is a message to the main thread (the banner is
+     * redrawn) and an update of the notification, enough to make the whole app stutter while files are copied. The latest numbers are
+     * always the ones read when a report does go out, and a change of state, the end of an item and the end of the job are never held back.
+     */
+    private fun publishProgress(job: Job) {
+        val now = System.nanoTime()
+        if (job.waiting == job.reportedWaiting && now - job.reportedAt < PROGRESS_INTERVAL_MS * 1_000_000L) return
+        job.reportedAt = now
+        job.reportedWaiting = job.waiting
+        publish(job)
+    }
+
     private fun run(job: Job) {
+        try { runJob(job) } finally { job.releaseHolds() }
+    }
+
+    private fun runJob(job: Job) {
         if (job.state == TransferState.CANCELLED) return
         job.state = TransferState.RUNNING
         publish(job)
@@ -138,7 +170,7 @@ class TransferManager(
                 job.cancel.check()
                 job.current = item.name
                 try {
-                    val tick: (OpProgress) -> Unit = { p -> job.doneBytes = base + p.doneBytes; job.current = p.currentName; job.waiting = p.waiting; publish(job) }
+                    val tick: (OpProgress) -> Unit = { p -> job.doneBytes = base + p.doneBytes; job.current = p.currentName; job.waiting = p.waiting; publishProgress(job) }
                     when (req.kind) {
                         TransferKind.COPY -> FileOps.copy(req.source, item, req.destination!!, req.destinationParentId!!, req.policy, job.cancel, net, retry, tick)
                         TransferKind.MOVE -> FileOps.move(req.source, item, req.destination!!, req.destinationParentId!!, req.policy, job.cancel, net, retry, tick)

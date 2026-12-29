@@ -29,6 +29,13 @@ class FakeDrive {
     @Volatile var ignoreRange = false
     @Volatile var dropAfterChunkOnce = false
     @Volatile var limitBytes = 1000L; @Volatile var usedBytes = 250L
+    /**
+     * Real Google Drive answers to "root" but names the top folder with an id of its own (and reports that id as the parent of every top-level
+     * item). When this is set, the fake does the same: "root" and this id are two names for one folder.
+     */
+    @Volatile var realRoot: String? = null
+    private fun canon(id: String) = if (realRoot != null && id == realRoot) "root" else id
+    private fun shown(id: String) = if (realRoot != null && id == "root") realRoot!! else id
     val requests = ConcurrentLinkedQueue<String>()
     val uploads = ConcurrentHashMap<String, Upload>()
 
@@ -63,9 +70,9 @@ class FakeDrive {
     }
 
     private fun json(n: Node) = Json.write(buildMap<String, Any?> {
-        put("id", n.id); put("name", n.name); put("mimeType", n.mime)
+        put("id", shown(n.id)); put("name", n.name); put("mimeType", n.mime)
         if (n.mime != FOLDER && !n.mime.startsWith("application/vnd.google-apps.")) { put("size", n.content.size.toString()) }
-        put("modifiedTime", Instant.ofEpochMilli(n.modified).toString()); put("parents", n.parents)
+        put("modifiedTime", Instant.ofEpochMilli(n.modified).toString()); put("parents", n.parents.map { shown(it) })
         put("capabilities", mapOf("canEdit" to n.canEdit, "canDelete" to n.canEdit, "canRename" to n.canEdit, "canAddChildren" to n.canEdit, "canDownload" to true))
     })
 
@@ -86,7 +93,7 @@ class FakeDrive {
             path == "/drive/v3/files" && method == "GET" -> list(ex, q)
             path == "/drive/v3/files" && method == "POST" -> {
                 if (quotaFull) return err(ex, 403, "storageQuotaExceeded", "The user's Drive storage quota has been exceeded.")
-                val m = Json.obj(String(body)); val n = Node("id${ids.getAndIncrement()}", m["name"] as String, m["mimeType"] as String, ((m["parents"] as? List<*>)?.map { it as String } ?: listOf("root")).toMutableList())
+                val m = Json.obj(String(body)); val n = Node("id${ids.getAndIncrement()}", m["name"] as String, m["mimeType"] as String, ((m["parents"] as? List<*>)?.map { canon(it as String) } ?: listOf("root")).toMutableList())
                 nodes[n.id] = n; reply(ex, 200, json(n))
             }
             path.startsWith("/upload/drive/v3/files") -> startUpload(ex, method, q, body)
@@ -96,14 +103,14 @@ class FakeDrive {
                 replyBytes(ex, 200, "EXPORT:${q["mimeType"]}:${n.name}".toByteArray(), contentType = "application/octet-stream")
             }
             path.startsWith("/drive/v3/files/") -> {
-                val n = nodes[path.removePrefix("/drive/v3/files/")] ?: return err(ex, 404, "notFound", "File not found")
+                val n = nodes[canon(path.removePrefix("/drive/v3/files/"))] ?: return err(ex, 404, "notFound", "File not found")
                 when (method) {
                     "GET" -> if (q["alt"] == "media") media(ex, n) else reply(ex, 200, json(n))
                     "PATCH" -> {
                         val m = if (body.isEmpty()) emptyMap() else Json.obj(String(body))
                         (m["name"] as? String)?.let { n.name = it }
                         if (m["trashed"] == true) n.trashed = true
-                        q["addParents"]?.let { add -> n.parents.removeAll(q["removeParents"].orEmpty().split(',').toSet()); n.parents.add(add) }
+                        q["addParents"]?.let { add -> n.parents.removeAll(q["removeParents"].orEmpty().split(',').map { canon(it) }.toSet()); n.parents.add(canon(add)) }
                         reply(ex, 200, json(n))
                     }
                     else -> err(ex, 405, "nope", "method")
@@ -115,7 +122,7 @@ class FakeDrive {
 
     private fun list(ex: HttpExchange, q: Map<String, String>) {
         val expr = q["q"].orEmpty()
-        val parent = Regex("^'(.*)' in parents").find(expr)?.groupValues?.get(1)
+        val parent = Regex("^'(.*)' in parents").find(expr)?.groupValues?.get(1)?.let { canon(it) }
         val text = Regex("name contains '(.*)'").find(expr)?.groupValues?.get(1)?.replace("\\'", "'")
         var items = nodes.values.filter { !it.trashed && it.id != "root" && (parent == null || parent in it.parents) && (text == null || it.name.contains(text, true)) }
             .sortedWith(compareBy<Node>({ it.mime != FOLDER }, { it.name }, { it.id }))
@@ -140,7 +147,7 @@ class FakeDrive {
         val m = Json.obj(String(body))
         val replace = ex.requestURI.path.removePrefix("/upload/drive/v3/files").removePrefix("/").ifEmpty { null }
         val sid = "s${ids.getAndIncrement()}"
-        uploads[sid] = Upload(m["name"] as? String ?: nodes[replace]?.name.orEmpty(), (m["parents"] as? List<*>)?.map { it as String } ?: emptyList(), ex.requestHeaders.getFirst("X-Upload-Content-Type").orEmpty(),
+        uploads[sid] = Upload(m["name"] as? String ?: nodes[replace]?.name.orEmpty(), (m["parents"] as? List<*>)?.map { canon(it as String) } ?: emptyList(), ex.requestHeaders.getFirst("X-Upload-Content-Type").orEmpty(),
             ex.requestHeaders.getFirst("X-Upload-Content-Length")!!.toLong(), replace, (m["modifiedTime"] as? String)?.let { Instant.parse(it).toEpochMilli() })
         reply(ex, 200, "", mapOf("Location" to "$baseUrl/upload/session/$sid"))
     }

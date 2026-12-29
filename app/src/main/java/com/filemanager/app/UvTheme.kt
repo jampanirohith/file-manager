@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatDelegate
+import com.filemanager.app.storage.DisplaySize
 import com.filemanager.app.storage.ThemeChoice
 
 /** The colours of the appearance in use (Obsidian Glass, dark or light). Built from the resource colours so XML and code can never disagree. */
@@ -170,6 +171,7 @@ object UvTheme {
     }
 
     fun install(app: Application) {
+        FontScale.load(app)
         val choice = storedChoice(app)
         palette = paletteFor(app, choice)
         AppCompatDelegate.setDefaultNightMode(nightMode(choice))
@@ -177,35 +179,81 @@ object UvTheme {
             // Before the activity inflates anything, so the text it builds is sized from the capped scale and drawn in the right appearance
             // (API 29 and later; API 28 gets both in onActivityCreated, and the palette is already right from the stored choice).
             override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) { FontScale.apply(activity); refresh(activity) }
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) { FontScale.apply(activity); refresh(activity) }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                FontScale.remember(activity); FontScale.apply(activity); refresh(activity)
+                // A turn of the screen or a resize hands the screen the phone's own density again: it is put back at once, before the screen lays itself out.
+                activity.registerComponentCallbacks(object : android.content.ComponentCallbacks {
+                    override fun onConfigurationChanged(newConfig: Configuration) { FontScale.apply(activity) }
+                    @Deprecated("Not used") override fun onLowMemory() {}
+                })
+            }
             override fun onActivityResumed(activity: Activity) { FontScale.apply(activity); refresh(activity) }
             override fun onActivityStarted(activity: Activity) {}
             override fun onActivityPaused(activity: Activity) {}
             override fun onActivityStopped(activity: Activity) {}
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-            override fun onActivityDestroyed(activity: Activity) {}
+            override fun onActivityDestroyed(activity: Activity) { FontScale.forget(activity) }
         })
     }
 }
 
 /**
+ * What size the app is drawn at, in two parts.
+ *
  * The system's "Font size" setting can go up to twice the normal size, which pushes the fixed-height rows, tiles and bars of this app
  * out of shape. Text follows the setting up to [MAX] times the normal size (the system's "Large" and a bit more) and no further, so every
  * screen keeps the same proportions on every phone and tablet.
+ *
+ * On top of that the person's "Display size" choice ([DisplaySize]) scales the whole screen, text included, relative to the density the
+ * phone itself uses. It is worked out from the phone's own density every time, never from what was set before, so it never builds up.
  */
 object FontScale {
     const val MAX = 1.2f
     const val MIN = 0.85f
 
+    /** The choice in force. Loaded from the settings file when the app starts, and changed by [choose]. */
+    @Volatile var size: DisplaySize = DisplaySize.DEFAULT
+        private set
+
+    private val live: MutableSet<Activity> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
     /** The scale text is drawn with for a system setting of [system]. */
     fun capped(system: Float): Float = if (system.isNaN()) 1f else system.coerceIn(MIN, MAX)
+
+    /** The screen density to draw at, given the phone's own [systemDpi] and the chosen [scale]. Never below 120 or above 640. */
+    fun wantedDpi(systemDpi: Int, scale: Float): Int = Math.round(systemDpi * scale).coerceIn(120, 640)
+
+    fun load(app: Context) { size = DisplaySize.parse(app.getSharedPreferences("file_manager", Context.MODE_PRIVATE).getString(DisplaySize.KEY, null)) }
+
+    fun remember(activity: Activity) { synchronized(live) { live.add(activity) } }
+    fun forget(activity: Activity) { synchronized(live) { live.remove(activity) } }
+
+    /** A new choice: every open screen is recreated at the new size. The caller stores it in the settings. */
+    fun choose(choice: DisplaySize) {
+        if (choice == size) return
+        size = choice
+        val open = synchronized(live) { live.toList() }
+        open.forEach { a -> if (!a.isFinishing && !a.isDestroyed) a.recreate() }
+    }
 
     fun apply(activity: Activity) {
         val resources = activity.resources
         val config = resources.configuration
-        val wanted = capped(config.fontScale)
-        if (wanted == config.fontScale) return
-        val fixed = android.content.res.Configuration(config).also { it.fontScale = wanted }
+        val systemDpi = android.content.res.Resources.getSystem().configuration.densityDpi
+        val scale = size.scale
+        val wantedFont = capped(config.fontScale)
+        val wantedDpi = if (scale == 1f) systemDpi else wantedDpi(systemDpi, scale)
+        if (wantedFont == config.fontScale && config.densityDpi == wantedDpi) return
+        val ratio = systemDpi.toFloat() / wantedDpi
+        val fixed = android.content.res.Configuration(config).also {
+            it.fontScale = wantedFont
+            it.densityDpi = wantedDpi
+            // The sizes in dp are what the screen holds at that density; code that asks for them (the side rail, the Office page fit) must see them.
+            val system = android.content.res.Resources.getSystem().configuration
+            it.screenWidthDp = Math.round(system.screenWidthDp * ratio)
+            it.screenHeightDp = Math.round(system.screenHeightDp * ratio)
+            it.smallestScreenWidthDp = Math.round(system.smallestScreenWidthDp * ratio)
+        }
         @Suppress("DEPRECATION")
         resources.updateConfiguration(fixed, resources.displayMetrics)
     }
@@ -213,14 +261,28 @@ object FontScale {
 
 class UvApp : Application() {
     /**
-     * In a debuggable build, file, database and network work on the main thread is written to the log ("StrictMode"), so a screen that
-     * freezes while a storage loads can be found from a logcat instead of guessed at. Does nothing in a release build.
+     * File, database and network work on the main thread is written to the log ("StrictMode"), so a screen that freezes can be found from a
+     * logcat instead of guessed at. It is off unless it is asked for ("adb shell setprop log.tag.UvStrictMode VERBOSE" before the app starts)
+     * and only in a debuggable build: each entry it logs captures a stack trace, which made the list stutter in the build that was run from
+     * Android Studio.
      */
     private fun watchMainThread() {
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        if (!android.util.Log.isLoggable("UvStrictMode", android.util.Log.VERBOSE)) return
         try {
             android.os.StrictMode.setThreadPolicy(android.os.StrictMode.ThreadPolicy.Builder().detectDiskReads().detectDiskWrites().detectNetwork().detectCustomSlowCalls().penaltyLog().build())
         } catch (_: Exception) { }
+    }
+
+    /**
+     * The shared services of the file manager (settings, the list of storages, thumbnails, Drive accounts) are made on a worker right away,
+     * while Android is still creating the first screen. The screen asks for them in its own onCreate and used to build all of them itself,
+     * on the main thread, before anything could be drawn; now it only waits for what is left.
+     */
+    private fun prepareServices() {
+        Thread({
+            try { com.filemanager.app.fm.AppServices.get(this) } catch (e: Throwable) { android.util.Log.w("FileManager", "preparing the services failed; the screen will try again", e) }
+        }, "uv-boot").apply { isDaemon = true }.start()
     }
 
     override fun onCreate() {
@@ -229,6 +291,7 @@ class UvApp : Application() {
         UvFont.install(this)
         watchMainThread()
         ViewerStateStore.init(this)
+        prepareServices()
         if (UvTheme.looksStale(this)) com.filemanager.app.hub.Diag.log("theme", "the colours in use are not this version's: old files in res/values-night are overriding them")
     }
 }

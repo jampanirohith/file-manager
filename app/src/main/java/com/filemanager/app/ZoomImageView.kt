@@ -52,18 +52,18 @@ class ZoomImageView @JvmOverloads constructor(
         private set
 
     /**
-     * Two fingers twisting turn the picture freely, around the point between them. Off unless set: a comic page must not turn by accident.
-     * Near a quarter turn the picture snaps straight when the fingers lift (see [TwistMath]); double-tap straightens a turned picture.
+     * Two fingers twisting turn the picture a quarter turn at a time, never freely: once the fingers have turned far enough (see [TwistMath])
+     * the picture turns 90 degrees in that direction, and a further twist turns it another 90. Off unless set: a comic page must not turn
+     * by accident.
      */
     var rotateWithFingers = false
 
-    /** Free turn in degrees, clockwise, on top of [rotationQuarter]. 0 when the picture is straight. */
+    /** The turn in degrees that is still being animated on top of [rotationQuarter] (a quarter turn is on its way). 0 when the picture is at rest. */
     var freeAngle = 0f
         private set
 
     private var twistLast = 0f
     private var twistTravelled = 0f
-    private var twisting = false
     private var straightenAnimator: ValueAnimator? = null
 
     /** Called after a confirmed single tap (not the first half of a double tap). */
@@ -190,8 +190,8 @@ class ZoomImageView @JvmOverloads constructor(
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            // A picture that was turned by hand is put straight first; the next double-tap zooms as usual.
-            if (abs(freeAngle) > 0.5f) { straightenTo(0f); return true }
+            // A quarter turn is still on its way: this tap is not meant for the zoom.
+            if (abs(freeAngle) > 0.5f) return true
             if (userScale > 1.05f) animateScaleTo(1f, width / 2f, height / 2f) else animateScaleTo(2.5f, e.x, e.y)
             return true
         }
@@ -425,7 +425,7 @@ class ZoomImageView @JvmOverloads constructor(
 
     fun resetZoom(@Suppress("UNUSED_PARAMETER") animate: Boolean) {
         straightenAnimator?.cancel()
-        twisting = false; freeAngle = 0f
+        freeAngle = 0f
         userScale = 1f
         userMatrix.reset()
         fitBaseMatrix()
@@ -492,37 +492,33 @@ class ZoomImageView @JvmOverloads constructor(
 
     private fun twist(e: MotionEvent) {
         when (e.actionMasked) {
-            MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
-                straightenAnimator?.cancel()
-                twistLast = pairAngle(e); twistTravelled = 0f; twisting = false
-            } else twisting = false
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                twistLast = if (e.pointerCount == 2) pairAngle(e) else twistLast
+                twistTravelled = 0f
+            }
             MotionEvent.ACTION_MOVE -> if (e.pointerCount == 2) {
                 val now = pairAngle(e)
                 val d = TwistMath.delta(twistLast, now)
                 twistLast = now
-                if (!twisting) {
-                    // Pinching to zoom wobbles the fingers a little: the picture starts to follow only after a deliberate turn.
-                    twistTravelled += d
-                    if (abs(twistTravelled) >= TwistMath.START_DEGREES) { twisting = true; parent?.requestDisallowInterceptTouchEvent(true) }
-                } else if (d != 0f) {
-                    val fx = (e.getX(0) + e.getX(1)) / 2f
-                    val fy = (e.getY(0) + e.getY(1)) / 2f
-                    userMatrix.postRotate(d, fx, fy)
-                    freeAngle = TwistMath.normalise(freeAngle + d)
-                    applyMatrix()
+                // While a quarter turn is on its way the fingers are not counted; the next one starts from nothing.
+                if (straightenAnimator?.isRunning == true) { twistTravelled = 0f; return }
+                // Pinching to zoom wobbles the fingers a little and the wobble cancels out: only a deliberate turn adds up to a step.
+                twistTravelled += d
+                val step = TwistMath.stepFor(twistTravelled)
+                if (step != 0) {
+                    twistTravelled = 0f
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    turnQuarters(step)
                 }
             }
-            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (twisting) {
-                twisting = false
-                settleTwist()
-            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> twistTravelled = 0f
         }
     }
 
-    /** After a twist: a picture left near a quarter turn is straightened to it; otherwise it stays where the fingers put it. */
-    private fun settleTwist() {
-        val target = TwistMath.snapTarget(freeAngle)
-        if (target != null) straightenTo(target)
+    /** Turns the picture [quarters] times 90 degrees clockwise (negative: anticlockwise) with a short animation. */
+    fun turnQuarters(quarters: Int) {
+        if (quarters == 0 || width <= 0) return
+        straightenTo(TwistMath.normalise(freeAngle + 90f * quarters))
     }
 
     /** Turns the picture the rest of the way to [target] degrees (a multiple of 90) around the middle of the view. */
@@ -533,7 +529,7 @@ class ZoomImageView @JvmOverloads constructor(
         if (abs(delta) < 0.01f) { finishTurn(target); return }
         var applied = 0f
         straightenAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 160
+            duration = 180
             interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
             addUpdateListener {
                 val now = delta * (it.animatedValue as Float)
@@ -551,12 +547,10 @@ class ZoomImageView @JvmOverloads constructor(
         }
     }
 
-    /** The turn has ended at [target]. A picture that is not zoomed in takes it as a proper quarter turn, so it is fitted to the screen again. */
+    /** The turn has ended at [target]: it becomes a proper quarter turn and the picture is fitted to the screen again. */
     private fun finishTurn(target: Float) {
-        if (userScale <= 1.05f) {
-            rotationQuarter = (((rotationQuarter + target.toInt()) % 360) + 360) % 360
-            resetZoom(false)
-        } else { freeAngle = TwistMath.normalise(target); applyMatrix() }
+        rotationQuarter = (((rotationQuarter + Math.round(target)) % 360) + 360) % 360
+        resetZoom(false)
     }
 
     /** Zoom in or out around the centre of the view (dock buttons). [factor] > 1 zooms in. */
@@ -572,12 +566,10 @@ class ZoomImageView @JvmOverloads constructor(
     val zoomLevel: Float get() = userScale
 }
 
-/** The arithmetic of turning a picture with two fingers. Pure; unit tested. */
+/** The arithmetic of turning a picture with two fingers, a quarter turn at a time. Pure; unit tested. */
 object TwistMath {
-    /** How far the fingers must have turned before the picture follows them. */
-    const val START_DEGREES = 8f
-    /** A picture within this many degrees of a quarter turn is straightened to it when the fingers lift. */
-    const val SNAP_DEGREES = 10f
+    /** How far the fingers must have turned (one way, net of any wobble) for the picture to turn one quarter. */
+    const val STEP_DEGREES = 30f
 
     /** The signed change from angle [from] to angle [to], each in degrees, taking the short way round (-180 to 180). */
     fun delta(from: Float, to: Float): Float {
@@ -595,10 +587,10 @@ object TwistMath {
         return d
     }
 
-    /** The multiple of 90 the picture snaps to from [angle], or null when it is too far from every quarter turn. */
-    fun snapTarget(angle: Float): Float? {
-        val a = normalise(angle)
-        val nearest = Math.round(a / 90f) * 90f
-        return if (abs(a - nearest) <= SNAP_DEGREES) normalise(nearest) else null
+    /** How many quarter turns the fingers' net turn of [travelled] degrees asks for right now: 1 (clockwise), -1 (anticlockwise) or 0. */
+    fun stepFor(travelled: Float): Int = when {
+        travelled >= STEP_DEGREES -> 1
+        travelled <= -STEP_DEGREES -> -1
+        else -> 0
     }
 }

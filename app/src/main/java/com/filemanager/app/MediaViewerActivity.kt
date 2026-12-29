@@ -113,7 +113,8 @@ class MediaViewerActivity : AppCompatActivity() {
                     MenuAction("speed", "Playback speed", R.drawable.ic_speed, subtitle = formatSpeed(controller?.playbackParameters?.speed ?: 1f)) { showSpeedDialog() },
                     MenuAction("sleep", "Sleep timer", R.drawable.ic_timer) { showSleepDialog() },
                     MenuAction("more", "More…", R.drawable.ic_more) { showMore() },
-                    MenuAction("stop", "Stop playback", R.drawable.ic_pause, destructive = true) { controller?.stop() }
+                    // Stopping also empties the queue (the music bar of the Music screen goes away with the music) and closes this screen: there is nothing left to control.
+                    MenuAction("stop", "Stop playback", R.drawable.ic_pause, destructive = true) { controller?.let { it.stop(); it.clearMediaItems() }; finish() }
                 )
             }
         )

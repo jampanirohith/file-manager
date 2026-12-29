@@ -70,8 +70,9 @@ object PinActions {
 
     // ---- Intents --------------------------------------------------------------------------------------------
 
+    /** A pinned file of this phone starts the small step that opens it straight in its viewer; everything else starts File Manager at that place. */
     fun launchIntent(context: Context, pin: Pin): Intent =
-        Intent(context, FileManagerActivity::class.java).setAction(ACTION_OPEN_PIN).addFlags(OPEN_FLAGS)
+        Intent(context, if (PinOpen.opensDirectly(pin)) PinOpenActivity::class.java else FileManagerActivity::class.java).setAction(ACTION_OPEN_PIN).addFlags(OPEN_FLAGS)
             .putExtra(EXTRA_PIN, pin.encode()).putExtra(EXTRA_SIG, PinStores.signer(context).sign(pin))
 
     /** The pin carried by [intent], only when this app signed it; null for anything else (another app's forgery, an old or damaged icon). */

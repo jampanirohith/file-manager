@@ -33,7 +33,6 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -236,7 +235,7 @@ class VideoViewerActivity : AppCompatActivity() {
             applyPlaybackPrefs()
             updatePipParams()
         }
-        override fun onTracksChanged() { sheet.refresh() }
+        override fun onTracksChanged() { sheet.refreshSoon() }
     }
 
     /**
@@ -1150,7 +1149,7 @@ class VideoViewerActivity : AppCompatActivity() {
             add(SheetPanel.Item.Action(R.drawable.ic_repeat, "A–B repeat", abLoop.summary(), detail = abDetail()) { abStep(); sheet.dismiss() })
             add(SheetPanel.Item.Heading("Picture"))
             add(SheetPanel.Item.Action(R.drawable.ic_aspect, "Fit or fill", aspect.label.substringBefore(" ("), chevron = true) { sheet.push(aspectPage()) })
-            add(SheetPanel.Item.Action(R.drawable.ic_rotate, "Screen orientation", orientationLabel(orientationState), chevron = true) { sheet.push(orientationPage()) })
+            if (orientationLockWorks()) add(SheetPanel.Item.Action(R.drawable.ic_rotate, "Screen orientation", orientationLabel(orientationState), chevron = true) { sheet.push(orientationPage()) })
             if (pipAvailable()) add(SheetPanel.Item.Action(R.drawable.ic_pip, "Picture in picture", detail = null) { enterPip() })
             add(SheetPanel.Item.Heading("Subtitles and sound"))
             add(SheetPanel.Item.Action(R.drawable.ic_subtitles, "Subtitles", subtitleSummary(), chevron = true) { sheet.push(subtitlePage()) })
@@ -1391,7 +1390,11 @@ class VideoViewerActivity : AppCompatActivity() {
 
     // ---- Orientation -----------------------------------------------------------------------------------------
 
+    /** False on a tablet running Android 16 or later, where the system ignores orientation requests (see [VideoLogic.orientationLockWorks]). */
+    private fun orientationLockWorks() = VideoLogic.orientationLockWorks(resources.configuration.smallestScreenWidthDp, Build.VERSION.SDK_INT)
+
     private fun applyOrientation(mode: Int) {
+        if (!orientationLockWorks()) return
         requestedOrientation = when (mode) {
             1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT

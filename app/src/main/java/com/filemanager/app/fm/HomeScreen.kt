@@ -1,7 +1,6 @@
 package com.filemanager.app.fm
 
 import android.app.Activity
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -26,7 +25,6 @@ import com.filemanager.app.ViewerUtils
 import com.filemanager.app.storage.AccessMode
 import com.filemanager.app.storage.Category
 import com.filemanager.app.storage.PathUtil
-import java.io.File
 import java.util.concurrent.Executors
 
 /** One storage card. Common Storage, Google Drive and paired devices add theirs through [HomeScreen.extraCards]. */
@@ -47,8 +45,8 @@ class HomeCardModel(
 )
 
 /**
- * Home: the title, the storage locations as cards, the categories as colour tiles and "Recently deleted". It follows the reference
- * layout (true-black canvas, #1A1A1A glass cards, thin green capacity bars). There is no Recent and no Favourites on purpose.
+ * Home: the title, the storage locations as cards, three colour tiles (Gallery, Music, Apps) and two plain rows (Storage analyzer,
+ * Recently deleted). True-black canvas, #1A1A1A glass cards, thin capacity bars. There is no Recent, no Favourites and no Playlists on purpose.
  */
 class HomeScreen(
     private val activity: Activity,
@@ -62,7 +60,6 @@ class HomeScreen(
         fun openSettings()
         fun openTrash()
         fun openAnalyzer()
-        fun openPlaylists()
         fun requestAccess()
         /** The one "Add storage" button: Google Drive, another device. */
         fun addStorage()
@@ -84,6 +81,8 @@ class HomeScreen(
     private var trashItems = -1
     private var cardsKey = ""
     private var bannerMode: AccessMode? = null
+    private var refreshedAt = 0L
+    private var refreshedMode: AccessMode? = null
     private val sizeListener: (SpaceReader.Result) -> Unit = { r -> applySize(r) }
     private var topInset = 0
     /** Extra side padding that keeps the content a readable width on a tablet (see [WidthCap]); 0 on a phone. */
@@ -130,44 +129,29 @@ class HomeScreen(
         addView(addStorage, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { topMargin = dp(GAP) })
     }
     private val accessBanner = LinearLayout(activity).apply {
-        orientation = LinearLayout.VERTICAL
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
         background = ViewerUi.glass(activity, RADIUS, ViewerUi.Glass.PANEL)
-        setPadding(dp(16), dp(12), dp(16), dp(8))
+        setPadding(dp(16), dp(4), dp(8), dp(4))
         visibility = View.GONE
     }
     private val categoryBox = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-    private val trashCount = TextView(activity).apply { textSize = 13.5f; setTextColor(p.secondary) }
-    private val trashRow = LinearLayout(activity).apply {
+    private val trashCount = TextView(activity).apply { textSize = 14f; setTextColor(p.secondary); maxLines = 1; gravity = Gravity.END }
+
+    /** A plain one-line row of Home: its name, an optional note on the right, and a chevron. */
+    private fun plainRow(label: String, note: TextView?, onClick: () -> Unit) = LinearLayout(activity).apply {
         gravity = Gravity.CENTER_VERTICAL
         background = ViewerUi.ripple(activity, ViewerUi.glass(activity, RADIUS, ViewerUi.Glass.PANEL), RADIUS)
         setPadding(dp(16), 0, dp(12), 0)
         isClickable = true; isFocusable = true
-        setOnClickListener { host.openTrash() }
-        addView(TextView(activity).apply { text = "Recently deleted"; textSize = 15f; setTextColor(p.foreground) })
-        addView(trashCount, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        setOnClickListener { onClick() }
+        addView(TextView(activity).apply { text = label; textSize = 15.5f; setTextColor(p.foreground); maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (note != null) addView(note, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) })
         addView(ImageView(activity).apply { setImageDrawable(ViewerUi.icon(activity, R.drawable.ic_chevron_right, p.tertiary)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(dp(24), dp(24)))
     }
-    private val analyzerRow = LinearLayout(activity).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        background = ViewerUi.ripple(activity, ViewerUi.glass(activity, RADIUS, ViewerUi.Glass.PANEL), RADIUS)
-        setPadding(dp(16), 0, dp(12), 0)
-        isClickable = true; isFocusable = true
-        setOnClickListener { host.openAnalyzer() }
-        addView(TextView(activity).apply { text = "Storage analyzer"; textSize = 15f; setTextColor(p.foreground) })
-        addView(TextView(activity).apply { text = "What takes the space, clear caches"; textSize = 13.5f; setTextColor(p.secondary); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
-        addView(ImageView(activity).apply { setImageDrawable(ViewerUi.icon(activity, R.drawable.ic_chevron_right, p.tertiary)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(dp(24), dp(24)))
-    }
-    private val playlistsRow = LinearLayout(activity).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        background = ViewerUi.ripple(activity, ViewerUi.glass(activity, RADIUS, ViewerUi.Glass.PANEL), RADIUS)
-        setPadding(dp(16), 0, dp(12), 0)
-        isClickable = true; isFocusable = true
-        setOnClickListener { host.openPlaylists() }
-        addView(TextView(activity).apply { text = "Playlists"; textSize = 15f; setTextColor(p.foreground) })
-        addView(TextView(activity).apply { text = "Music and videos, from a folder or files"; textSize = 13.5f; setTextColor(p.secondary); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
-        addView(ImageView(activity).apply { setImageDrawable(ViewerUi.icon(activity, R.drawable.ic_chevron_right, p.tertiary)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(dp(24), dp(24)))
-    }
-    /** Holds the storage cards, the categories and Recently deleted: one column on a phone, two panes side by side on a wide window (see [arrange]). */
+    private val trashRow = plainRow("Recently deleted", trashCount) { host.openTrash() }
+    private val analyzerRow = plainRow("Storage analyzer", null) { host.openAnalyzer() }
+    /** Holds the storage cards, the three tiles and the two rows: one column on a phone, two panes side by side on a wide window (see [arrange]). */
     private val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
     private val content = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
@@ -207,7 +191,7 @@ class HomeScreen(
 
     /** Puts the four blocks of Home where the current window class wants them. */
     private fun arrange() {
-        for (v in listOf<View>(storageBox, accessBanner, categoryBox, playlistsRow, analyzerRow, trashRow)) (v.parent as? ViewGroup)?.removeView(v)
+        for (v in listOf<View>(storageBox, accessBanner, categoryBox, analyzerRow, trashRow)) (v.parent as? ViewGroup)?.removeView(v)
         body.removeAllViews()
         val g = dp(GUTTER)
         if (size == Size.EXPANDED) {
@@ -218,7 +202,6 @@ class HomeScreen(
             left.addView(storageBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, 0, g / 2, 0) })
             right.addView(accessBanner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g / 2, 0, g, dp(GAP)) })
             right.addView(categoryBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g / 2, 0, g, 0) })
-            right.addView(playlistsRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g / 2, dp(GAP), g, 0) })
             right.addView(analyzerRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g / 2, dp(GAP), g, 0) })
             right.addView(trashRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g / 2, dp(GAP), g, 0) })
             body.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
@@ -228,7 +211,6 @@ class HomeScreen(
             body.addView(storageBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, 0, g, 0) })
             body.addView(accessBanner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, dp(GAP + 4), g, 0) })
             body.addView(categoryBox, LinearLayout.LayoutParams(-1, -2).apply { setMargins(g, dp(SECTION), g, 0) })
-            body.addView(playlistsRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g, dp(GAP), g, 0) })
             body.addView(analyzerRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g, dp(GAP), g, 0) })
             body.addView(trashRow, LinearLayout.LayoutParams(-1, dp(ROW_HEIGHT)).apply { setMargins(g, dp(GAP), g, 0) })
         }
@@ -271,13 +253,19 @@ class HomeScreen(
      * Several calls in a row (resume, a device answering, a sync finishing) cost one read, not one each. [force] reads everything again.
      */
     fun refresh(force: Boolean = false) {
-        val token = ++generation
         val mode = AccessProbe.mode(activity)
+        // Opening the app refreshes Home twice in a row (when the tab is chosen, and when the screen resumes). The second one only draws what
+        // is known again: starting the reads over would throw away the ones that are already under way.
+        val now = android.os.SystemClock.uptimeMillis()
+        val repeat = !force && refreshedMode == mode && now - refreshedAt < REPEAT_MS
+        if (!repeat) { refreshedAt = now; refreshedMode = mode }
+        val token = if (repeat) generation else ++generation
         if (bannerMode != mode) { bannerMode = mode; renderBanner(mode) }
         for ((id, info) in services.space.snapshot()) if (id !in sizes) sizes[id] = info
         renderCards()
         renderCategoryCounts(mode, counts)
-        if (trashItems >= 0) trashCount.text = "· " + PathUtil.itemCount(trashItems)
+        renderTrashCount()
+        if (repeat) return
 
         io.execute {
             // The list of storages (an SD card may have been inserted) is read here, off the main thread.
@@ -292,7 +280,7 @@ class HomeScreen(
             val fresh = HashMap<Category, Int>()
             for (c in com.filemanager.app.storage.HomeCategories.ALL) {
                 if (token != generation) return@execute
-                fresh[c] = runCatching { countOf(c, mode) }.getOrDefault(-1)
+                fresh[c] = runCatching { countOf(c) }.getOrDefault(-1)
                 // Each tile fills in as its own count arrives.
                 val partial = HashMap(fresh)
                 services.main.post { if (token == generation && !activity.isFinishing) renderCategoryCounts(mode, partial) }
@@ -302,7 +290,7 @@ class HomeScreen(
                 if (token != generation || activity.isFinishing) return@post
                 counts = fresh; countsAt = started; countsMode = mode; trashItems = trash
                 renderCategoryCounts(mode, fresh)
-                trashCount.text = "· " + PathUtil.itemCount(trash)
+                renderTrashCount()
             }
         }
     }
@@ -319,14 +307,12 @@ class HomeScreen(
     /** Draws the cards again from what is known (a device answered, Drive reported its size) without reading anything. */
     fun rerenderCards() { renderCards() }
 
-    private fun countOf(c: Category, mode: AccessMode): Int {
-        if (c == Category.DOWNLOADS) {
-            if (mode != AccessMode.FULL) return -1
-            val phone = services.volumes.firstOrNull { it.primary } ?: return -1
-            val files = File(phone.dir, "Download").list() ?: return 0
-            return if (services.settings.showHidden) files.size else files.count { !it.startsWith(".") }
-        }
-        return services.categories.count(c)
+    private fun countOf(c: Category): Int = services.categories.count(c)
+
+    /** "4 items" beside Recently deleted; nothing when it is empty or not counted yet. */
+    private fun renderTrashCount() {
+        trashCount.text = if (trashItems > 0) PathUtil.itemCount(trashItems) else ""
+        trashRow.contentDescription = "Recently deleted" + if (trashItems > 0) ", " + PathUtil.itemCount(trashItems) else ""
     }
 
     private fun renderBanner(mode: AccessMode) {
@@ -334,14 +320,10 @@ class HomeScreen(
         if (mode == AccessMode.FULL) { accessBanner.visibility = View.GONE; return }
         accessBanner.visibility = View.VISIBLE
         accessBanner.addView(TextView(activity).apply {
-            text = if (mode == AccessMode.NONE) "Allow access to your files" else "Showing photos, videos and audio only"
-            textSize = 16f; setTextColor(p.foreground); typeface = com.filemanager.app.UvFont.medium
-        })
-        accessBanner.addView(TextView(activity).apply {
-            text = "Allow all files access to see documents, downloads and other folders."
-            textSize = 13.5f; setTextColor(p.secondary); setPadding(0, dp(4), 0, dp(2))
-        })
-        accessBanner.addView(ViewerUi.textButton(activity, "Allow") { host.requestAccess() }, LinearLayout.LayoutParams(-2, dp(44)).apply { gravity = Gravity.END })
+            text = if (mode == AccessMode.NONE) "Allow access to your files" else "Only photos, videos and music are shown"
+            textSize = 15f; setTextColor(p.foreground); typeface = com.filemanager.app.UvFont.medium
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        accessBanner.addView(ViewerUi.textButton(activity, "Allow") { host.requestAccess() }, LinearLayout.LayoutParams(-2, dp(44)))
     }
 
     private fun renderCards() {
@@ -481,46 +463,46 @@ class HomeScreen(
 
     // ---- Categories --------------------------------------------------------------------------------------
 
+    /** One row of three tiles: Gallery, Music, Apps. */
     private fun buildCategories() {
         categoryBox.removeAllViews()
         countViews.clear()
-        val all = com.filemanager.app.storage.HomeCategories.ALL
-        val columns = size.categoryColumns
-        all.chunked(columns).forEachIndexed { rowIndex, rowItems ->
-            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
-            rowItems.forEachIndexed { i, c ->
-                row.addView(tile(c), LinearLayout.LayoutParams(0, dp(TILE_HEIGHT), 1f).apply { if (i > 0) marginStart = dp(GAP) })
-            }
-            // Pad the last row so the tiles keep the width of the others.
-            repeat(columns - rowItems.size) { row.addView(View(activity), LinearLayout.LayoutParams(0, dp(TILE_HEIGHT), 1f).apply { marginStart = dp(GAP) }) }
-            categoryBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { if (rowIndex > 0) topMargin = dp(GAP) })
+        val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        // The row is as tall as its tallest tile (never a fixed height: the icon, the name and the count line need about 126 dp, and a larger
+        // system font needs more, which used to cut the "1780 items" line off at the bottom).
+        com.filemanager.app.storage.HomeCategories.ALL.forEachIndexed { i, c ->
+            row.addView(tile(c), LinearLayout.LayoutParams(0, -1, 1f).apply { if (i > 0) marginStart = dp(GAP) })
         }
+        categoryBox.addView(row, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun tile(c: Category): View {
         val count = TextView(activity).apply {
-            textSize = 11f; setTextColor(p.secondary); maxLines = 1; text = " "; gravity = Gravity.CENTER
+            textSize = 12f; setTextColor(p.secondary); maxLines = 1; text = " "; gravity = Gravity.CENTER
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         countViews[c] = count
         return LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.CENTER
             background = ViewerUi.ripple(activity, ViewerUi.glass(activity, RADIUS, ViewerUi.Glass.PANEL), RADIUS)
-            setPadding(dp(4), dp(10), dp(4), dp(8))
+            setPadding(dp(6), dp(12), dp(6), dp(12))
+            minimumHeight = dp(TILE_HEIGHT)
             isClickable = true; isFocusable = true
             setOnClickListener { host.openCategory(c) }
-            addView(CategoryStyle.tile(activity, c, 34, 19))
+            addView(CategoryStyle.tile(activity, c, 46, 26))
             addView(TextView(activity).apply {
-                text = c.label; setTextColor(p.foreground); maxLines = 1; gravity = Gravity.CENTER
-                TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this, 11, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
-            }, LinearLayout.LayoutParams(-1, dp(20)).apply { topMargin = dp(8) })
-            addView(count, LinearLayout.LayoutParams(-1, -2))
+                text = com.filemanager.app.storage.HomeCategories.title(c); setTextColor(p.foreground); maxLines = 1; gravity = Gravity.CENTER
+                typeface = com.filemanager.app.UvFont.medium
+                TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this, 12, 16, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            }, LinearLayout.LayoutParams(-1, dp(28)).apply { topMargin = dp(10) })
+            addView(count, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2) })
         }
     }
 
     private fun renderCategoryCounts(mode: AccessMode, counts: Map<Category, Int>) {
-        val needsAll = setOf(Category.DOCUMENTS, Category.DOWNLOADS, Category.ARCHIVES, Category.APK, Category.OTHER)
+        // With only photos, videos and audio allowed, the app list cannot be read.
+        val needsAll = setOf(Category.APK)
         for ((c, tv) in countViews) {
             val n = counts[c]
             val blocked = mode == AccessMode.NONE || (mode == AccessMode.LIMITED_MEDIA && c in needsAll)
@@ -528,9 +510,9 @@ class HomeScreen(
                 counts.isEmpty() -> " "
                 blocked -> "Needs access"
                 n == null || n < 0 -> " "
-                else -> PathUtil.itemCount(n)
+                else -> com.filemanager.app.storage.HomeCategories.countText(c, n)
             }
-            (tv.parent as View).contentDescription = c.label + if (tv.text.isBlank()) "" else ", " + tv.text
+            (tv.parent as View).contentDescription = com.filemanager.app.storage.HomeCategories.title(c) + if (tv.text.isBlank()) "" else ", " + tv.text
         }
     }
 }
@@ -543,20 +525,22 @@ private const val RADIUS = 16
 private const val CARD_HEIGHT = 100
 /** A card that has its own row (other storage and devices): as tall as its content, never shorter than this. */
 private const val WIDE_CARD_MIN_HEIGHT = 68
-private const val TILE_HEIGHT = 84
-private const val ROW_HEIGHT = 48
+private const val TILE_HEIGHT = 112
+private const val ROW_HEIGHT = 52
 /**
  * What kind of window Home is in, decided by its real width in dp: a phone (one column), a tablet in portrait or a phone in landscape
  * (a wider column, storages two to a row, the categories in one row), and a wide window (two panes side by side).
  */
 private enum class Size(val maxDp: Int, val categoryColumns: Int, val storageColumns: Int) {
-    COMPACT(10_000, 3, 1), MEDIUM(820, 6, 2), EXPANDED(1180, 3, 1);
+    COMPACT(10_000, 3, 1), MEDIUM(820, 3, 2), EXPANDED(1180, 3, 1);
     companion object {
         fun forWidth(dp: Int): Size = when { dp >= 860 -> EXPANDED; dp >= 600 -> MEDIUM; else -> COMPACT }
     }
 }
 /** Category counts are read again after this long even if the media index reported nothing (files in folders it does not watch). */
 private const val COUNTS_MAX_AGE_MS = 120_000L
+/** A second refresh within this long of the first only redraws (see [HomeScreen.refresh]). */
+private const val REPEAT_MS = 500L
 
 /** Where each storage goes on Home. The first row never holds more than the device's own storage and one SD card / USB drive. */
 internal object HomeStorageLayout {

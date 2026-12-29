@@ -1,13 +1,11 @@
 package com.filemanager.app.fm
 
 import android.app.Activity
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -39,6 +37,9 @@ import com.filemanager.app.storage.Categories
 import com.filemanager.app.storage.Category
 import com.filemanager.app.storage.ConflictPolicy
 import com.filemanager.app.storage.FileOps
+import com.filemanager.app.storage.GalleryFilter
+import com.filemanager.app.storage.GalleryTab
+import com.filemanager.app.storage.HomeCategories
 import com.filemanager.app.storage.ItemFilter
 import com.filemanager.app.storage.LocalStorageProvider
 import com.filemanager.app.storage.LocationKind
@@ -79,6 +80,8 @@ class BrowseScreen(
         fun addStorage()
         /** Unlocks the private vault (setting it up the first time), then runs [then]. */
         fun unlockVault(then: () -> Unit)
+        /** The person went from the private vault to another place: it locks again, so the next visit asks for the fingerprint or screen lock. */
+        fun vaultLeft()
     }
 
     /** Extra rows for the More menu of the selection bar (Add to Common Storage, Keep offline ...), supplied by later features. */
@@ -86,7 +89,9 @@ class BrowseScreen(
     var extraSelectionActions: (List<StorageItem>, List<String>) -> List<MenuAction> = { _, _ -> emptyList() }
 
     /** [hereProvider] / [hereFolder]: the folder the items were chosen in, offered first in the destination list (null from a category or a search). */
-    private class Pending(val kind: TransferKind, val source: StorageProvider, val items: List<StorageItem>, val hereProvider: String? = null, val hereFolder: String? = null)
+    private class Pending(val kind: TransferKind, val source: StorageProvider, val items: List<StorageItem>, val hereProvider: String? = null, val hereFolder: String? = null,
+        /** Files shared into File Manager from another app ("Save to File Manager"): the folder they wait in, deleted when the person cancels. */
+        val sharedBatch: File? = null)
     /** [savedAt] is non-zero when the list is the saved copy of a folder that could not be reached just now. */
     private class Loaded(val entries: List<Entry>, val chain: List<StorageItem>, val writable: Boolean, val sourceMode: AccessMode?, val savedAt: Long = 0L, val savedReason: String? = null,
         /** Folders whose item count was left out so the list could appear at once; [countFolders] fills them in. */
@@ -94,13 +99,17 @@ class BrowseScreen(
         /** For a category list shown from the saved index: the list is read again in the background and replaces this one when it differs. */
         val revalidate: Long? = null,
         /** A folder of another device or Drive shown from its saved copy: it is listed again from the device in the background. */
-        val liveCheck: Boolean = false)
+        val liveCheck: Boolean = false,
+        /** The day headings of a Gallery grid, worked out on the loader thread together with the list (see [headings]). */
+        val headings: List<String?>? = null)
 
     private val p = UvPalette.from(activity)
     private val settings = services.settings
     private val registry = services.registry
     private val gen = GenerationToken()
-    private val io = Executors.newSingleThreadExecutor(SafeThreads.factory("uv-browse"))
+    // Two threads, and a load that is no longer wanted is dropped before it starts: one slow load (the first read of the music list, a
+    // Drive folder on a weak connection) used to hold up the Gallery that was opened right after it.
+    private val io = Executors.newFixedThreadPool(2, SafeThreads.factory("uv-browse"))
     private var searchToken = CancelToken()
     private val prefetchPool = Executors.newSingleThreadExecutor(SafeThreads.factory("uv-prefetch", Thread.MIN_PRIORITY))
     private val countPool = Executors.newSingleThreadExecutor(SafeThreads.factory("uv-count", Thread.MIN_PRIORITY))
@@ -122,13 +131,15 @@ class BrowseScreen(
     private var savedReason: String? = null
     private var categorySort: SortSpec? = null
     private var navVisible = true
-    /** Photos: the folder whose pictures are open, or null while the albums are shown. */
+    /** Gallery (Albums tab) and Music: the folder that is open, or null while the folders are shown. */
     private var albumFolder: String? = null
     private var albumTitle: String? = null
-    /** Videos and the pictures of an album as rows instead of the picture grid (the toggle in the top bar). */
+    /** The Gallery as rows instead of the picture grid (the toggle in the top bar). */
     private var categoryAsList = false
-    /** The tab of the Documents list: All, DOC, XLS, PPT, PDF or TXT. */
-    private var docTab = com.filemanager.app.storage.DocTab.ALL
+    /** The tab of the Gallery: All (every picture and video, newest first) or Albums. */
+    private var galleryTab = GalleryTab.ALL
+    /** Which of the Gallery's files are shown: pictures and videos, only pictures or only videos. */
+    private var galleryFilter = GalleryFilter.ALL
     private var listSide = 0
     private var gridInset = 0
     /** What the list was last laid out for (window width in px, grid or list, visual category), so a resize only rebuilds it when something changed. */
@@ -212,45 +223,39 @@ class BrowseScreen(
     private val crumbRow = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(16), 0) }
     private val crumbScroll = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(crumbRow, FrameLayout.LayoutParams(-2, -1)) }
 
-    /** The tabs of the Documents list (All, DOC, XLS, PPT, PDF, TXT): plain words, the chosen one bold with a line under it. */
-    private val docTabRow = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(10), 0, dp(10), 0) }
-    private val docTabs = HorizontalScrollView(activity).apply {
-        isHorizontalScrollBarEnabled = false; visibility = View.GONE
-        addView(docTabRow, FrameLayout.LayoutParams(-2, -1))
+    /**
+     * The two destinations of the Gallery, Photos and Albums, along the bottom edge with an icon each, drawn like the Home / Browse bar of the
+     * app (they used to be two words at the top of the screen, out of reach of the thumb).
+     */
+    private val galleryBar = BottomTabs(
+        activity,
+        GalleryTab.values().map { BottomTabs.Item(it.label, if (it == GalleryTab.ALL) R.drawable.ic_image else R.drawable.ic_albums) }
+    ) { index -> chooseTab(GalleryTab.values()[index]) }
+
+    /** Marks the open tab in the bar. */
+    private fun paintTabs() { galleryBar.select(galleryTab.ordinal) }
+
+    private fun chooseTab(tab: GalleryTab) {
+        if (tab == galleryTab) return
+        galleryTab = tab
+        albumFolder = null; albumTitle = null
+        paintTabs()
+        resetTransient()
+        load()
     }
 
-    private fun buildDocTabs() {
-        docTabRow.removeAllViews()
-        for (tab in com.filemanager.app.storage.DocTab.values()) {
-            val on = tab == docTab
-            val label = TextView(activity).apply {
-                text = tab.label; textSize = 17f; setTextColor(if (on) p.foreground else p.secondary); maxLines = 1
-                typeface = if (on) com.filemanager.app.UvFont.semibold else com.filemanager.app.UvFont.medium
-            }
-            val line = View(activity).apply { setBackgroundColor(if (on) p.foreground else 0x00000000); }
-            docTabRow.addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(8), dp(8), dp(8), 0)
-                isClickable = true; isFocusable = true
-                contentDescription = tab.label + if (on) ", selected" else ""
-                setOnClickListener { chooseDocTab(tab) }
-                addView(label, LinearLayout.LayoutParams(-2, -2))
-                addView(line, LinearLayout.LayoutParams(dp(28), dp(3)).apply { topMargin = dp(6) })
-            }, LinearLayout.LayoutParams(-2, -1))
-        }
-    }
-
-    private fun chooseDocTab(tab: com.filemanager.app.storage.DocTab) {
-        if (tab == docTab) return
-        docTab = tab
-        buildDocTabs()
-        shown = tabbed(if (searching && query.isNotEmpty()) shown else allEntries)
-        adapter.submit(shown); showEmptyIfNeeded(); renderHeader()
-    }
-
-    /** The entries of the chosen Documents tab; every other list is shown whole. */
-    private fun tabbed(list: List<Entry>): List<Entry> =
-        if (category == Category.DOCUMENTS && docTab != com.filemanager.app.storage.DocTab.ALL) list.filter { docTab.matches(it.item.name) } else list
+    /**
+     * The bottom of Music: Play and Shuffle, and under them the strip of the song that plays (tap a song and it plays from there, the next one
+     * follows by itself). See [MusicDock].
+     */
+    private val dock = MusicDock(
+        activity, services,
+        onPlay = { playFolder(false) },
+        onShuffle = { playFolder(true) },
+        onMessage = { toast(it) },
+        onSongChanged = { old, new -> repaintSongs(old, new) },
+        onShownChanged = { applyListPadding() }
+    )
 
     private val scopeThis = scopeChip("This folder") { setSearchAll(false) }
     private val scopeAll = scopeChip("All locations") { setSearchAll(true) }
@@ -301,6 +306,12 @@ class BrowseScreen(
         itemAnimator = null
         setHasFixedSize(true)
         setItemViewCacheSize(14)
+        // Rows that scroll out of sight wait here to be reused; the default of five per kind runs out when a whole row of a grid leaves at once,
+        // and every missing one is a new set of views built in the middle of a scroll.
+        recycledViewPool.setMaxRecycledViews(BrowseAdapter.VIEW_MEDIA, 36)
+        recycledViewPool.setMaxRecycledViews(BrowseAdapter.VIEW_LIST, 24)
+        recycledViewPool.setMaxRecycledViews(BrowseAdapter.VIEW_GRID, 24)
+        recycledViewPool.setMaxRecycledViews(BrowseAdapter.VIEW_ALBUM, 24)
         overScrollMode = View.OVER_SCROLL_NEVER
         addItemDecoration(RowDividers(activity) { listLike() })
         addItemDecoration(GroupHeaders(activity) { position -> groupLabel(position) })
@@ -349,13 +360,14 @@ class BrowseScreen(
         setBackgroundColor(p.background)
         addView(topFrame, LinearLayout.LayoutParams(-1, -2))
         addView(crumbScroll, LinearLayout.LayoutParams(-1, dp(40)))
-        addView(docTabs, LinearLayout.LayoutParams(-1, dp(46)))
         addView(scopeRow, LinearLayout.LayoutParams(-1, -2))
         addView(infoRow, LinearLayout.LayoutParams(-1, -2))
         addView(limitedBanner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), dp(6)) })
         addView(savedBanner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), dp(6)) })
         addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(banner, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), dp(4), dp(12), dp(8)) })
+        addView(dock.view, LinearLayout.LayoutParams(-1, -2))
+        addView(galleryBar.view, LinearLayout.LayoutParams(-1, -2))
         addView(selectBar, LinearLayout.LayoutParams(-1, -2))
         addView(pasteBar, LinearLayout.LayoutParams(-1, -2))
     }
@@ -366,7 +378,9 @@ class BrowseScreen(
 
     init {
         buildSelectBar()
-        buildDocTabs()
+        paintTabs()
+        WidthCap.install(view, galleryBar.view, 520)
+        WidthCap.install(view, dock.view, 560)
         applyViewMode()
         // On a tablet the bars above the list line up with the centred list instead of sitting at the far edges of the screen.
         for (row in listOf<View>(normalRow, selectionRow, searchRow, crumbRow, scopeRow, infoRow)) WidthCap.install(view, row)
@@ -382,15 +396,17 @@ class BrowseScreen(
         renderHeader()
     }
 
-    fun onStart() { services.transfers.addListener(transferListener) }
-    fun onStop() { services.transfers.removeListener(transferListener) }
-    fun onDestroy() { gen.invalidate(); searchToken.cancel(); openCancel?.cancel(); io.shutdownNow(); countPool.shutdownNow(); prefetchPool.shutdownNow(); openPool.shutdownNow(); liveCheckPool.shutdownNow() }
+    fun onStart() { services.transfers.addListener(transferListener); dock.onStart() }
+    fun onStop() { services.transfers.removeListener(transferListener); dock.onStop() }
+    fun onDestroy() { dock.release(); gen.invalidate(); searchToken.cancel(); openCancel?.cancel(); io.shutdownNow(); countPool.shutdownNow(); prefetchPool.shutdownNow(); openPool.shutdownNow(); liveCheckPool.shutdownNow() }
 
     fun setInsets(top: Int, bottom: Int) {
         topInset = top; bottomInset = bottom
         applyListPadding()
         topFrame.setPadding(0, top, 0, 0)
         selectBar.setPadding(0, 0, 0, bottom)
+        galleryBar.setBottomInset(bottom)
+        dock.setBottomInset(bottom)
         pasteBar.setPadding(dp(12), dp(8), dp(12), dp(8) + bottom)
     }
 
@@ -411,6 +427,7 @@ class BrowseScreen(
         providerId = storageId
         folderId = itemId ?: provider.rootId
         resetTransient()
+        showNewPlace()
         updateNav()
         load()
         return true
@@ -424,36 +441,49 @@ class BrowseScreen(
         storagesOpen = true
         fromStorages = false
         resetTransient()
+        showNewPlace()
         updateNav()
         load()
+    }
+
+    private var wasInVault = false
+
+    /** True while a Move or Copy that started in the vault is waiting for its destination: the vault has to stay open until it is done. */
+    fun holdsVaultItems(): Boolean = pending?.source?.kind == LocationKind.VAULT
+
+    private fun inVaultNow(): Boolean = providerId?.let { registry.get(it)?.kind == LocationKind.VAULT } == true
+
+    private fun vaultLocked(storageId: String): Boolean = registry.get(storageId)?.kind == LocationKind.VAULT && !services.vault.isUnlocked
+
+    private fun notifyIfVaultLeft() {
+        val inVault = inVaultNow()
+        if (wasInVault && !inVault && !holdsVaultItems()) host.vaultLeft()
+        wasInVault = inVault
     }
 
     private fun inStorages() = storagesOpen && category == null && providerId == null
 
     /** The Home / Browse bar shows on the storage list only; the screen asks for it the moment the place changes, not when the list arrives. */
     private fun updateNav() {
+        notifyIfVaultLeft()
         navVisible = inStorages() && !selecting && pending == null && !searching
         host.setNavVisible(navVisible)
         applyListPadding()
     }
 
-    /** Shows a category (Photos, Videos, ...). Downloads opens the Download folder instead, because that is a place. */
-    fun openCategory(c: Category) {
-        if (c == Category.DOWNLOADS) {
-            val phone = registry.get(VolumeCatalog.PHONE_ID) ?: return
-            val dl = File(phone.rootId, "Download")
-            openFolder(VolumeCatalog.PHONE_ID, if (dl.isDirectory) dl.path else null)
-            return
-        }
+    /** Shows a category: the Gallery, Music or Apps. [album] and [tab] bring back a folder or tab that was open (after a rotation). */
+    fun openCategory(c: Category, album: String? = null, tab: GalleryTab = GalleryTab.ALL) {
         category = c
         categorySort = null
-        albumFolder = null; albumTitle = null; categoryAsList = false
-        docTab = com.filemanager.app.storage.DocTab.ALL; buildDocTabs()
+        albumFolder = album; albumTitle = album?.trimEnd('/')?.substringAfterLast('/'); categoryAsList = false
+        galleryTab = if (c == Category.GALLERY) tab else GalleryTab.ALL; paintTabs()
+        galleryFilter = GalleryFilter.ALL
         storagesOpen = false
         fromStorages = false
         providerId = null
         folderId = null
         resetTransient()
+        showNewPlace()
         updateNav()
         load()
     }
@@ -464,17 +494,16 @@ class BrowseScreen(
         out.putString("fm.browse.folder", folderId)
         out.putString("fm.browse.category", category?.id)
         out.putString("fm.browse.album", albumFolder)
+        out.putString("fm.browse.tab", galleryTab.name)
         out.putBoolean("fm.browse.storages", inStorages())
     }
 
     fun restoreState(state: android.os.Bundle) {
-        val c = Category.fromId(state.getString("fm.browse.category"))
+        // Only the three Home categories can be shown again; a saved one that no longer has a tile is ignored.
+        val c = Category.fromId(state.getString("fm.browse.category"))?.takeIf { it in com.filemanager.app.storage.HomeCategories.ALL }
         val provider = state.getString("fm.browse.provider")
         when {
-            c != null -> {
-                openCategory(c)
-                state.getString("fm.browse.album")?.let { albumFolder = it; albumTitle = it.trimEnd('/').substringAfterLast('/'); load() }
-            }
+            c != null -> openCategory(c, state.getString("fm.browse.album"), GalleryTab.values().firstOrNull { it.name == state.getString("fm.browse.tab") } ?: GalleryTab.ALL)
             provider != null && registry.get(provider) != null -> openFolder(provider, state.getString("fm.browse.folder"), viaStorages = true)
             state.getBoolean("fm.browse.storages", false) -> openStorages()
         }
@@ -502,6 +531,18 @@ class BrowseScreen(
         if (searching) closeSearchUi()
     }
 
+    /**
+     * A different place was asked for: what the old place showed is dropped at once, so the rows of the Music list never sit under the
+     * title of the Gallery while it loads (the list stayed until the new one arrived, which looked like the Gallery "loading music first").
+     */
+    private fun showNewPlace() {
+        allEntries = emptyList(); shown = emptyList(); chain = emptyList()
+        savedAt = 0L; limitedAccess = false; loadedOnce = false
+        adapter.submit(emptyList())
+        stateView.hide()
+        renderHeader()
+    }
+
     // ---- Loading -------------------------------------------------------------------------------------
 
     private fun load() {
@@ -511,16 +552,16 @@ class BrowseScreen(
         val fid = folderId
         val sort = effectiveSort()
         val hidden = settings.showHidden
-        val album = albumFolder
-        val asList = categoryAsList
+        val shape = CategoryShape(albumFolder, categoryAsList, galleryTab, searching, galleryFilter)
         val now = System.currentTimeMillis()
         stateView.hide()
         spinnerRunnable?.let { services.main.removeCallbacks(it) }
         spinnerRunnable = Runnable { if (gen.isCurrent(token) && allEntries.isEmpty()) stateView.loading() }.also { services.main.postDelayed(it, 250) }
         io.execute {
+            if (!gen.isCurrent(token)) return@execute
             val result: Any = try {
                 when {
-                    cat != null -> loadCategory(cat, sort, hidden, now, album, asList)
+                    cat != null -> loadCategory(cat, sort, hidden, now, shape)
                     pid == null -> loadStorages(now)
                     else -> loadFolder(pid, fid ?: registry.get(pid)?.rootId.orEmpty(), sort, hidden, now)
                 }
@@ -529,7 +570,7 @@ class BrowseScreen(
                 if (!gen.isCurrent(token)) return@post
                 applyResult(result)
                 if (result is Loaded && result.uncounted.isNotEmpty()) pid?.let { registry.get(it) }?.let { countFolders(it, result.uncounted, token) }
-                if (result is Loaded && result.revalidate != null && cat != null) revalidateCategory(cat, token, result.revalidate, sort, hidden, album, asList)
+                if (result is Loaded && result.revalidate != null && cat != null) revalidateCategory(cat, token, result.revalidate, sort, hidden, shape)
                 if (result is Loaded && result.liveCheck && pid != null) registry.get(pid)?.let { checkFolderLive(it, fid ?: it.rootId, token, sort, hidden) }
             }
         }
@@ -540,6 +581,8 @@ class BrowseScreen(
 
     private fun loadFolder(pid: String, fid: String, sort: SortSpec, hidden: Boolean, now: Long): Any {
         val provider = registry.get(pid) ?: throw StorageException(StorageException.Kind.OFFLINE, "This location isn't available")
+        // A vault that was locked for the screens (even if a copy still holds its key) shows nothing until it is unlocked again.
+        if (provider.kind == LocationKind.VAULT && !services.vault.isUnlocked) throw StorageException(StorageException.Kind.DENIED, "The private vault is locked")
         if (provider is LocalStorageProvider && com.filemanager.app.storage.AndroidFolderRule.isRestricted(fid, android.os.Build.VERSION.SDK_INT, activity.packageName)) {
             return Restricted(fid, try { provider.pathChain(fid) } catch (_: Exception) { emptyList() })
         }
@@ -741,7 +784,10 @@ class BrowseScreen(
         return listOfNotNull(sync, offline).joinToString(" | ").let { if (it.isEmpty()) "" else " | $it" }
     }
 
-    private fun loadCategory(c: Category, sort: SortSpec, hidden: Boolean, now: Long, album: String?, asList: Boolean): Loaded {
+    /** What a category screen shows besides the files: the folder that is open, the picture grid or rows, the Gallery tab, and whether a search lists the files flat. */
+    private class CategoryShape(val album: String?, val asList: Boolean, val tab: GalleryTab, val flat: Boolean, val filter: GalleryFilter = GalleryFilter.ALL)
+
+    private fun loadCategory(c: Category, sort: SortSpec, hidden: Boolean, now: Long, shape: CategoryShape): Loaded {
         val mode = AccessProbe.mode(activity)
         if (!com.filemanager.app.storage.AccessPolicy.canList(c, mode)) throw StorageException(StorageException.Kind.DENIED, "Access to files hasn't been allowed")
         // This device's own files, from the saved index of its media list: every storage of this device (phone, SD card, USB), never another device.
@@ -749,39 +795,62 @@ class BrowseScreen(
         val saved = services.categoryIndex.peek(c.id)?.takeIf { it.items.isNotEmpty() }
         if (saved == null) {
             val fresh = services.refreshCategory(c).first
-            return buildCategory(fresh.items, c, sort, hidden, now, album, asList, mode)
+            return buildCategory(fresh.items, c, sort, hidden, now, shape, mode)
         }
         val check = if (services.categoryNeedsCheck(saved)) saved.signature else null
-        return buildCategory(saved.items, c, sort, hidden, now, album, asList, mode, check)
+        return buildCategory(saved.items, c, sort, hidden, now, shape, mode, check)
     }
 
-    private fun buildCategory(raw: List<StorageItem>, c: Category, sort: SortSpec, hidden: Boolean, now: Long, album: String?, asList: Boolean, mode: AccessMode, revalidate: Long? = null): Loaded {
-        val items = ItemFilter.visible(raw, hidden).sortedWith(sort.comparator())
-        if (c == Category.IMAGES && album == null) {
-            val albums = com.filemanager.app.storage.Albums.group(items)
-            val cards = albums.map { a ->
-                Entry(StorageItem(storageId = a.cover.storageId, itemId = a.folder, parentId = null, name = a.name, isDirectory = true, sourceLabel = a.cover.sourceLabel), a.count.toString(), album = a)
+    private fun buildCategory(raw: List<StorageItem>, c: Category, sort: SortSpec, hidden: Boolean, now: Long, shape: CategoryShape, mode: AccessMode, revalidate: Long? = null): Loaded {
+        val visible = ItemFilter.visible(raw, hidden)
+        val items = (if (c == Category.GALLERY && shape.filter != GalleryFilter.ALL) visible.filter { shape.filter.matches(it.name) } else visible).sortedWith(sort.comparator())
+        // The Albums tab of the Gallery shows one card per folder of pictures and videos; Music shows one row per folder of songs.
+        // A search (flat) and an open folder show the files themselves.
+        val folderLevel = shape.album == null && !shape.flat
+        val folders: List<com.filemanager.app.storage.Album>? = when {
+            !folderLevel -> null
+            c == Category.GALLERY && shape.tab == GalleryTab.ALBUMS -> com.filemanager.app.storage.Albums.group(items)
+            c == Category.AUDIO -> com.filemanager.app.storage.Albums.folders(items)
+            else -> null
+        }
+        if (folders != null) {
+            // Two folders with the same name (Download on the phone and on the SD card) say where each one is.
+            val same = com.filemanager.app.storage.Albums.duplicateNames(folders)
+            val cards = folders.map { a ->
+                val count = if (c == Category.AUDIO) HomeCategories.countText(c, a.count) else a.count.toString()
+                val where = if (a.name in same) " | " + com.filemanager.app.storage.Albums.where(a) else ""
+                Entry(StorageItem(storageId = a.cover.storageId, itemId = a.folder, parentId = null, name = a.name, isDirectory = true, sourceLabel = a.cover.sourceLabel), count + where, album = a)
             }
             return Loaded(cards, emptyList(), false, mode, revalidate = revalidate)
         }
-        val scoped = if (c == Category.IMAGES && album != null) com.filemanager.app.storage.Albums.inFolder(items, album) else items
-        val grid = Categories.isVisual(c) && !asList
+        val scoped = if (shape.album != null && (c == Category.GALLERY || c == Category.AUDIO)) com.filemanager.app.storage.Albums.inFolder(items, shape.album) else items
+        val grid = Categories.isVisual(c) && !shape.asList
         // A list row reads "8.0 MB | 6 February 2025", as in the system Files app; a picture grid has no text under the pictures.
-        val entries = scoped.map { Entry(it, if (grid) "" else PathUtil.subtitle(it, -1, now)) }
-        return Loaded(entries, emptyList(), false, mode, revalidate = revalidate)
+        // A song reads "3:45 | 4.2 MB" under its name, which has no extension.
+        val entries = scoped.map {
+            when {
+                grid -> Entry(it, "")
+                c == Category.AUDIO -> Entry(it, com.filemanager.app.storage.SongText.subtitle(it.durationMs, it.size), title = com.filemanager.app.storage.SongText.title(it.name))
+                else -> Entry(it, PathUtil.subtitle(it, -1, now))
+            }
+        }
+        // The Gallery grid is grouped by day: the headings of a library of thousands of pictures are worked out here, not while the list is applied on the main thread.
+        val heads = if (c == Category.GALLERY && grid && !shape.flat && sort.key == SortKey.DATE)
+            com.filemanager.app.storage.DateGroups.starts(scoped.map { it.modifiedAt }, now, java.time.ZoneId.systemDefault(), java.util.Locale.getDefault()) else null
+        return Loaded(entries, emptyList(), false, mode, revalidate = revalidate, headings = heads)
     }
 
     /**
      * The list on screen came from the saved index. Read the media list again (checking that each file is still there) on the quiet thread
      * and, only if it differs from what was shown, replace the list. Nothing happens on screen when nothing changed.
      */
-    private fun revalidateCategory(c: Category, token: Int, shownSignature: Long, sort: SortSpec, hidden: Boolean, album: String?, asList: Boolean) {
+    private fun revalidateCategory(c: Category, token: Int, shownSignature: Long, sort: SortSpec, hidden: Boolean, shape: CategoryShape) {
         countPool.execute {
             try {
                 if (!gen.isCurrent(token)) return@execute
                 val (fresh, changed) = services.refreshCategory(c, verify = true)
                 if (!changed && fresh.signature == shownSignature) return@execute
-                val loaded = buildCategory(fresh.items, c, sort, hidden, System.currentTimeMillis(), album, asList, AccessProbe.mode(activity))
+                val loaded = buildCategory(fresh.items, c, sort, hidden, System.currentTimeMillis(), shape, AccessProbe.mode(activity))
                 services.main.post { if (gen.isCurrent(token) && !activity.isFinishing) applyResult(loaded) }
             } catch (e: Exception) { Diag.log("browse", "${c.id}: the list could not be checked again", e) }
         }
@@ -809,17 +878,18 @@ class BrowseScreen(
         }
         result as Loaded
         allEntries = result.entries
-        chain = result.chain
+        // A path saved by an earlier version repeats the top of My Drive ("My Drive > My Drive > Docs"); it is shown once.
+        chain = if (result.chain.size >= 2 && currentProvider()?.kind == LocationKind.DRIVE) com.filemanager.app.drive.DriveProvider.cleanChain(result.chain) else result.chain
         writable = result.writable
         savedAt = result.savedAt
         savedReason = result.savedReason
         if (appliedLayoutKey != layoutKey()) applyViewMode()
         limitedAccess = result.sourceMode == AccessMode.LIMITED_MEDIA
         shown = if (searching && query.isNotEmpty() && category != null) ItemFilter.byName(allEntries.map { it.item }, query).let { hits -> allEntries.filter { e -> hits.any { it === e.item } } } else allEntries
-        if (!searching || query.isEmpty()) shown = allEntries
-        shown = tabbed(shown)
-        selected.keys.retainAll(allEntries.map { it.key }.toSet())
+        // Only a selection can name entries that are gone: building a set of every key of a big list for nothing cost tens of milliseconds here.
+        if (selected.isNotEmpty()) selected.keys.retainAll(allEntries.map { it.key }.toSet())
         if (selected.isEmpty()) selecting = false
+        readyHeadings = result.headings; readyHeadingsFor = result.entries
         adapter.submit(shown)
         restoreScroll()
         showEmptyIfNeeded()
@@ -829,7 +899,9 @@ class BrowseScreen(
     private fun showError(e: StorageException) {
         when (e.kind) {
             StorageException.Kind.DENIED ->
-                if (providerId?.let { registry.get(it)?.kind } == com.filemanager.app.storage.LocationKind.DEVICE) {
+                if (providerId?.let { registry.get(it)?.kind } == LocationKind.VAULT) {
+                    stateView.message(R.drawable.ic_lock, "Private vault is locked", "", "Unlock" to { host.unlockVault { load() } })
+                } else if (providerId?.let { registry.get(it)?.kind } == com.filemanager.app.storage.LocationKind.DEVICE) {
                     stateView.message(R.drawable.ic_devices, "That device isn't sharing its files", e.message.orEmpty(), "Try again" to { load() })
                 } else if (AccessProbe.mode(activity) == AccessMode.FULL) {
                     // Access to all files is already allowed, so asking for it again would be wrong: Android itself refuses this folder.
@@ -847,12 +919,18 @@ class BrowseScreen(
         val c = category
         when {
             searching && query.isNotEmpty() -> stateView.message(R.drawable.ic_search, "No results", "Nothing matches \"$query\".")
-            c != null -> stateView.message(R.drawable.ic_folder_open, "No ${c.label.lowercase()} found", "", "Refresh" to { load() })
+            c == Category.GALLERY -> stateView.message(R.drawable.ic_folder_open, galleryFilter.emptyText, "", "Refresh" to { load() })
+            c != null -> stateView.message(R.drawable.ic_folder_open, HomeCategories.emptyText(c), "", "Refresh" to { load() })
             else -> stateView.message(R.drawable.ic_folder_open, "This folder is empty", "")
         }
     }
 
-    private fun effectiveSort(): SortSpec = if (category != null) categorySort ?: SortSpec(SortKey.DATE, false) else settings.sort
+    /** The Gallery and Apps list newest first; the songs of a Music folder list A to Z (the way an album plays). The person's own choice wins. */
+    private fun effectiveSort(): SortSpec {
+        val c = category ?: return settings.sort
+        categorySort?.let { return it }
+        return if (c == Category.AUDIO) SortSpec(SortKey.NAME, true) else SortSpec(SortKey.DATE, false)
+    }
 
     private fun setSort(spec: SortSpec) {
         if (category != null) categorySort = spec else settings.sort = spec
@@ -888,28 +966,42 @@ class BrowseScreen(
         val title = when {
             storages && pend != null -> (if (pend.kind == TransferKind.COPY) "Copy to" else "Move to")
             storages -> "Browse"
-            c == Category.IMAGES && albumFolder != null -> albumTitle ?: c.label
-            c != null -> c.label
+            c != null && albumFolder != null -> albumTitle ?: HomeCategories.title(c)
+            // A filtered Gallery is named for what it shows.
+            c == Category.GALLERY && galleryFilter != GalleryFilter.ALL -> galleryFilter.label
+            c != null -> HomeCategories.title(c)
             chain.isNotEmpty() -> chain.last().name
             else -> currentProvider()?.label ?: "Browse"
         }
         titleView.text = title
         newFolderButton.visibility = if (c == null && !storages && writable && !searching) View.VISIBLE else View.GONE
         // The grid / list toggle sits beside search on every file view; the album list of Photos has no list form, and the storage list none.
-        viewButton.visibility = if (storages || albumGrid()) View.GONE else View.VISIBLE
+        viewButton.visibility = if (storages || foldersShown()) View.GONE else View.VISIBLE
         val showsGrid = gridNow()
         viewButton.setImageDrawable(ViewerUi.icon(activity, if (showsGrid) R.drawable.ic_list else R.drawable.ic_grid, p.foreground))
         viewButton.contentDescription = if (showsGrid) "List view" else "Grid view"
-        docTabs.visibility = if (c == Category.DOCUMENTS && !searching && !selecting) View.VISIBLE else View.GONE
+        galleryBar.visible = c == Category.GALLERY && albumFolder == null && !searching && !selecting
+        // Music: the bar along the bottom holds Play and Shuffle for a folder (Shuffle all above the list of folders) and the song that plays.
+        val onMusic = c == Category.AUDIO && !searching && !selecting
+        dock.configure(
+            onMusic,
+            when {
+                !onMusic || !loadedOnce || allEntries.isEmpty() -> MusicDock.Pills.NONE
+                albumFolder != null -> MusicDock.Pills.PLAY_AND_SHUFFLE
+                else -> MusicDock.Pills.SHUFFLE_ALL
+            }
+        )
         normalRow.visibility = if (!selecting && !searching) View.VISIBLE else View.GONE
         selectionRow.visibility = if (selecting) View.VISIBLE else View.GONE
         searchRow.visibility = if (searching && !selecting) View.VISIBLE else View.GONE
-        scopeRow.visibility = if (searching && !selecting && !storages) View.VISIBLE else View.GONE
+        // Inside the Gallery, Music or Apps the search looks in that category only, so there is nothing to choose.
+        scopeRow.visibility = if (searching && !selecting && !storages && c == null) View.VISIBLE else View.GONE
         updateScopeChips()
         selectionTitle.text = if (selected.isEmpty()) "Select items" else "${selected.size} selected"
         selectAllButton.contentDescription = if (selected.size == shown.size && shown.isNotEmpty()) "Deselect all" else "Select all"
 
-        crumbScroll.visibility = if (c == null && !searching && !selecting && chain.isNotEmpty()) View.VISIBLE else View.GONE
+        // The path shows from the second step on; the top of a storage is already the title, so a row that only repeated it is left out.
+        crumbScroll.visibility = if (c == null && !searching && !selecting && (chain.size > 1 || (chain.isNotEmpty() && pend != null))) View.VISIBLE else View.GONE
         if (crumbScroll.visibility == View.VISIBLE) buildCrumbs()
 
         sortLabel.text = FmDialogs.sortLabel(effectiveSort())
@@ -919,7 +1011,7 @@ class BrowseScreen(
             storages && !searching -> if (pend != null) "Choose where to put ${if (pend.items.size == 1) "\"${pend.items[0].name}\"" else "${pend.items.size} items"}" else if (shown.size == 1) "1 storage" else "${shown.size} storages"
             else -> if (shown.size == 1) "1 item in total" else "${shown.size} items in total"
         }
-        infoRow.visibility = if (loadedOnce && !(albumGrid() && !searching && !selecting)) View.VISIBLE else View.GONE
+        infoRow.visibility = if (loadedOnce && !(foldersShown() && !selecting)) View.VISIBLE else View.GONE
         limitedBanner.visibility = if (limitedAccess && !selecting && !searching) View.VISIBLE else View.GONE
         savedBanner.visibility = if (savedAt > 0 && !selecting && !searching) View.VISIBLE else View.GONE
         if (savedAt > 0) savedText.text = "Saved view from " + android.text.format.DateUtils.getRelativeTimeSpanString(savedAt, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS) +
@@ -986,7 +1078,7 @@ class BrowseScreen(
         when {
             selecting -> clearSelection()
             searching -> exitSearch()
-            category == Category.IMAGES && albumFolder != null -> { albumFolder = null; albumTitle = null; resetTransient(); load() }
+            category != null && albumFolder != null -> { albumFolder = null; albumTitle = null; resetTransient(); load() }
             category == null && chain.size > 1 -> {
                 rememberScroll()
                 val parent = chain[chain.size - 2].itemId
@@ -1009,20 +1101,72 @@ class BrowseScreen(
         fromStorages = false
         clearSelectionSilently()
         if (searching) closeSearchUi()
+        showNewPlace()
         updateNav()
         load()
     }
 
     // ---- Rows ----------------------------------------------------------------------------------------
 
-    override fun viewMode(): ViewMode = if (category?.let { Categories.isVisual(it) } == true && categoryAsList) ViewMode.LIST else settings.viewMode
+    override fun viewMode(): ViewMode = if (musicFolders() || (category?.let { Categories.isVisual(it) } == true && categoryAsList)) ViewMode.LIST else settings.viewMode
     override fun isSelecting() = selecting
     override fun isSelected(entry: Entry) = selected.containsKey(entry.key)
     override fun isDimmed(entry: Entry) = pending != null && !entry.item.isDirectory
+    /** The Gallery grid is grouped by day while it is sorted by date and not searching. */
+    override fun headings(entries: List<Entry>): List<String?>? {
+        if (category != Category.GALLERY || !mediaGrid() || searching || effectiveSort().key != SortKey.DATE) return null
+        // The list that was just loaded brings its headings with it; any other list (a new sort, a search result) works them out here.
+        if (entries === readyHeadingsFor && readyHeadings != null) return readyHeadings
+        return com.filemanager.app.storage.DateGroups.starts(entries.map { it.item.modifiedAt }, System.currentTimeMillis(), java.time.ZoneId.systemDefault(), java.util.Locale.getDefault())
+    }
+    private var readyHeadings: List<String?>? = null
+    private var readyHeadingsFor: List<Entry>? = null
+
     override fun mediaGrid(): Boolean = category?.let { Categories.isVisual(it) } == true && !albumGrid() && !categoryAsList
 
-    /** Photos shows its albums until one is opened. */
-    private fun albumGrid(): Boolean = category == Category.IMAGES && albumFolder == null
+    /** The Albums tab of the Gallery: one card per folder of pictures and videos, until one is opened. */
+    private fun albumGrid(): Boolean = category == Category.GALLERY && galleryTab == GalleryTab.ALBUMS && albumFolder == null && !searching
+
+    /** Music before a folder is opened: one row per folder that holds songs. */
+    private fun musicFolders(): Boolean = category == Category.AUDIO && albumFolder == null && !searching
+
+    /** True while the list is folders (album cards or music folder rows) and not files. */
+    private fun foldersShown(): Boolean = albumGrid() || musicFolders()
+
+    override fun albumRows(): Boolean = musicFolders()
+
+    /** The shuffle button on a Music folder row: that folder's songs, in random order, from the bar at the bottom. */
+    override fun onShuffle(entry: Entry) {
+        val folder = entry.album?.folder ?: return
+        dock.start(MusicQueue.shuffle(songFiles(songsIn(folder))), entry.item.name)
+    }
+
+    /** Play / Shuffle at the bottom of Music: the open folder's songs as listed, or (from the list of folders) all the music. */
+    private fun playFolder(shuffle: Boolean) {
+        val folder = albumFolder
+        val songs = if (folder == null) songsIn(null) else shown.filter { !it.item.isDirectory }.map { it.item }
+        val files = songFiles(songs)
+        val start = if (shuffle) MusicQueue.shuffle(files) else MusicQueue.play(files)
+        dock.start(start, folder?.let { albumTitle })
+    }
+
+    /** The songs of [folder] (all the music when null) as the saved index holds them: what Shuffle hands to the player. */
+    private fun songsIn(folder: String?): List<StorageItem> {
+        val raw = services.categoryIndex.peek(Category.AUDIO.id)?.items ?: return emptyList()
+        val items = ItemFilter.visible(raw, settings.showHidden)
+        return if (folder == null) items else com.filemanager.app.storage.Albums.inFolder(items, folder)
+    }
+
+    /** The song that plays changed: the rows of the one that stopped and of the one that started are drawn again (the name of the playing one is coloured). */
+    private fun repaintSongs(old: String?, new: String?) {
+        if (category != Category.AUDIO) return
+        val rows = shown.filter { !it.item.isDirectory && (it.item.itemId == old || it.item.itemId == new) }
+        if (rows.isNotEmpty()) adapter.entriesChanged(rows)
+    }
+
+    override fun isNowPlaying(entry: Entry): Boolean = !entry.item.isDirectory && dock.isNowPlaying(entry.item.itemId)
+
+    private fun songFiles(items: List<StorageItem>): List<File> = items.mapNotNull { registry.get(it.storageId)?.localFile(it.itemId) }
 
     /** Whether the list is drawn as rows (with a thin line between them) and not as a grid. */
     private fun listLike(): Boolean = !albumGrid() && !mediaGrid() && viewMode() == ViewMode.LIST
@@ -1050,6 +1194,8 @@ class BrowseScreen(
             entry.album != null -> { albumFolder = entry.album.folder; albumTitle = entry.album.name; resetTransient(); load() }
             selecting -> toggle(entry)
             entry.disabled -> toast(entry.subtitle)
+            // A locked vault asks for the fingerprint (or screen lock) first, from the list of storages as from Home, then opens.
+            entry.item.isDirectory && vaultLocked(entry.item.storageId) -> host.unlockVault { onClick(entry) }
             entry.item.isDirectory -> {
                 rememberScroll()
                 val owner = entry.item.storageId
@@ -1073,14 +1219,20 @@ class BrowseScreen(
             return
         }
         if (pending != null || inStorages() || entry.disabled || entry.album != null) return
+        val starts = !selecting
         selecting = true
-        toggle(entry)
+        toggle(entry, starts)
     }
 
-    private fun toggle(entry: Entry) {
+    /**
+     * Ticks or unticks one row. Starting or ending the selection changes every row (the tick boxes appear or go), so the whole list is drawn
+     * again; ticking one more row changes that row only, which keeps a tap in a long list from re-binding every visible row.
+     */
+    private fun toggle(entry: Entry, starts: Boolean = false) {
         if (selected.remove(entry.key) == null) selected[entry.key] = entry
-        if (selected.isEmpty()) selecting = false
-        adapter.notifyDataSetChanged()
+        val ends = selected.isEmpty()
+        if (ends) selecting = false
+        if (starts || ends) adapter.notifyDataSetChanged() else adapter.entriesChanged(listOf(entry))
         renderHeader()
     }
 
@@ -1096,6 +1248,14 @@ class BrowseScreen(
     private fun openFile(entry: Entry) {
         val provider = registry.get(entry.item.storageId) ?: return toast("This location isn't available")
         if (provider.kind == LocationKind.VAULT) { openVaultFile(provider, entry); return }
+        // A song of Music plays from the bar at the bottom with the rest of its folder after it, like a music player. (Music is File Manager's own
+        // player, so Android's "Open with" choice is not asked here, as it is for a song found in a folder.)
+        if (category == Category.AUDIO) {
+            val songs = shown.filter { !it.item.isDirectory }.mapNotNull { e -> registry.get(e.item.storageId)?.localFile(e.item.itemId) }
+            val tapped = provider.localFile(entry.item.itemId)
+            val at = songs.indexOfFirst { it.path == tapped?.path }
+            if (at >= 0) { dock.start(MusicQueue.from(songs, at), albumTitle, entry.item.durationMs); return }
+        }
         if (provider.localFile(entry.item.itemId) != null) {
             // Neighbours in the same listing become the collection a picture or video viewer can swipe through.
             val files = shown.filter { !it.item.isDirectory && it.item.storageId == entry.item.storageId }.mapNotNull { provider.localFile(it.item.itemId) }
@@ -1248,7 +1408,7 @@ class BrowseScreen(
     /** The width this screen has right now, in pixels (before it is first laid out: the window's). */
     private fun screenWidthPx(): Int = view.width.takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels
 
-    private fun layoutKey() = "${screenWidthPx()}/${viewMode()}/${albumGrid()}/${mediaGrid()}"
+    private fun layoutKey() = "${screenWidthPx()}/${viewMode()}/${albumGrid()}/${mediaGrid()}/${musicFolders()}"
 
     private fun applyViewMode() {
         appliedLayoutKey = layoutKey()
@@ -1263,7 +1423,12 @@ class BrowseScreen(
         when {
             // Photos albums: three to a row on a phone. Pictures and videos: four to a row on a phone, more on a wider window.
             albums -> recycler.layoutManager = GridLayoutManager(activity, (contentDp / 104).coerceIn(3, 7))
-            media -> recycler.layoutManager = GridLayoutManager(activity, (contentDp / 80).coerceIn(4, 12))
+            media -> recycler.layoutManager = GridLayoutManager(activity, (contentDp / 80).coerceIn(4, 12)).also { grid ->
+                // A day heading runs across the whole row.
+                grid.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                    override fun getSpanSize(position: Int) = if (adapter.isHeader(position)) grid.spanCount else 1
+                }
+            }
             viewMode() == ViewMode.GRID -> recycler.layoutManager = GridLayoutManager(activity, (contentDp / 100).coerceIn(3, 9))
             else -> recycler.layoutManager = LinearLayoutManager(activity)
         }
@@ -1274,7 +1439,7 @@ class BrowseScreen(
 
     /** Side padding for a centred column on a tablet, and room under the list for the gesture bar when no bottom bar is showing. */
     private fun applyListPadding() {
-        recycler.setPadding(listSide + gridInset, 0, listSide + gridInset, dp(12) + (if (navVisible) 0 else bottomInset))
+        recycler.setPadding(listSide + gridInset, 0, listSide + gridInset, dp(12) + (if (navVisible || galleryBar.visible || dock.visible) 0 else bottomInset))
     }
 
     // ---- Overflow menu -------------------------------------------------------------------------------
@@ -1298,8 +1463,9 @@ class BrowseScreen(
                 // The folder on screen can be put on the home screen or in the Quick access widget.
                 if (category == null && !searching && chain.isNotEmpty()) rows += PinActions.menuRows(activity, services, listOf(chain.last()), {})
                     .map { r -> MenuAction(r.id, if (r.id == "pin_home") "Add this folder to home screen" else "Add this folder to widget", r.iconRes, r.group, r.subtitle, r.enabled, r.destructive, r.onClick) }
+                if (category == Category.GALLERY && !searching) rows += MenuAction("show", "Show", R.drawable.ic_visibility, MenuGroup.VIEWER) { chooseGalleryFilter() }
                 rows += MenuAction("sort", "Sort by", R.drawable.ic_sort, MenuGroup.VIEWER) { FmDialogs.sort(activity, effectiveSort()) { spec -> setSort(spec) } }
-                if (!albumGrid()) rows += MenuAction("view", if (grid) "List view" else "Grid view", if (grid) R.drawable.ic_list else R.drawable.ic_grid, MenuGroup.VIEWER) { toggleView() }
+                if (!foldersShown()) rows += MenuAction("view", if (grid) "List view" else "Grid view", if (grid) R.drawable.ic_list else R.drawable.ic_grid, MenuGroup.VIEWER) { toggleView() }
                 rows += MenuAction("hidden", if (settings.showHidden) "Hide hidden files" else "Show hidden files", R.drawable.ic_visibility, MenuGroup.VIEWER) {
                     settings.showHidden = !settings.showHidden; load()
                 }
@@ -1307,6 +1473,14 @@ class BrowseScreen(
             }
         }
         ViewerUi.showMenu(activity, moreButton, rows)
+    }
+
+    /** Pictures and videos, only pictures or only videos. */
+    private fun chooseGalleryFilter() {
+        val all = GalleryFilter.values()
+        ViewerUi.showChoiceDialog(activity, "Show", all.map { ViewerUi.ChoiceOption(it.label) }, all.indexOf(galleryFilter)) { i ->
+            if (all[i] != galleryFilter) { galleryFilter = all[i]; load() }
+        }
     }
 
     // ---- New folder, rename, details -------------------------------------------------------------------
@@ -1524,11 +1698,31 @@ class BrowseScreen(
         renderHeader()
     }
 
+    /** "Save to File Manager": the shared files in [batch] wait while the person picks a storage and a folder, starting from the list of storages. */
+    fun receiveShared(batch: File) {
+        io.execute {
+            val provider = LocalStorageProvider("share-in:" + batch.name, "Shared files", LocationKind.PHONE, batch)
+            val items = try { provider.listChildren(provider.rootId) } catch (e: Exception) { emptyList() }
+            services.main.post {
+                if (items.isEmpty()) { batch.deleteRecursively(); toast("Nothing to save"); return@post }
+                pending?.sharedBatch?.let { old -> if (old != batch) io.execute { old.deleteRecursively() } }
+                pending = Pending(TransferKind.MOVE, provider, items, sharedBatch = batch)
+                clearSelectionSilently()
+                if (searching) closeSearchUi()
+                category = null; providerId = null; folderId = null
+                storagesOpen = true; fromStorages = false
+                adapter.notifyDataSetChanged()
+                load()
+                renderHeader()
+            }
+        }
+    }
+
     private fun updatePasteBar() {
         val pend = pending ?: return
-        val verb = if (pend.kind == TransferKind.COPY) "Copy" else "Move"
+        val verb = if (pend.sharedBatch != null) "Save" else if (pend.kind == TransferKind.COPY) "Copy" else "Move"
         pasteSummary.text = "$verb ${if (pend.items.size == 1) "\"${pend.items[0].name}\"" else "${pend.items.size} items"}"
-        pasteConfirm.text = if (pend.kind == TransferKind.COPY) "Copy here" else "Move here"
+        pasteConfirm.text = if (pend.sharedBatch != null) "Save here" else if (pend.kind == TransferKind.COPY) "Copy here" else "Move here"
         val ok = writable && category == null && providerId != null
         pasteConfirm.isEnabled = ok
         pasteConfirm.alpha = if (ok) 1f else 0.4f
@@ -1537,6 +1731,7 @@ class BrowseScreen(
     private fun cancelPaste() {
         val pend = pending
         pending = null
+        pend?.sharedBatch?.let { batch -> io.execute { batch.deleteRecursively() } }
         // Cancelling while the list of storages is up goes back to the folder the items were chosen in.
         if (inStorages() && pend?.hereProvider != null) { openFolder(pend.hereProvider, pend.hereFolder); return }
         adapter.notifyDataSetChanged(); renderHeader()
@@ -1563,6 +1758,8 @@ class BrowseScreen(
     private fun submitTransfer(pend: Pending, dest: StorageProvider, folder: String, policy: ConflictPolicy) {
         pending = null
         val id = services.transfers.submit(TransferRequest(pend.kind, pend.source, pend.items, dest, folder, policy))
+        // Items chosen in the vault are on their way to another storage: the vault locks now (the transfer keeps the key until it is done).
+        if (pend.source.kind == LocationKind.VAULT && !inVaultNow()) host.vaultLeft()
         bannerJobId = id
         // Folders of another device that this transfer changes: their saved views are dropped when it ends (see onTransfer).
         transferTouches[id] = listOf(dest.id to folder) + if (pend.kind == TransferKind.MOVE) pend.items.map { pend.source.id to it.parentId.orEmpty() }.distinct() else emptyList()
@@ -1572,6 +1769,12 @@ class BrowseScreen(
     }
 
     // ---- Transfer banner -------------------------------------------------------------------------------
+
+    /** Tries a failed copy or move again; one that goes into or out of the private vault asks for the fingerprint first if the vault has locked since. */
+    private fun retryTransfer(id: Long) {
+        val touchesVault = transferTouches[id]?.any { registry.get(it.first)?.kind == LocationKind.VAULT } == true
+        if (touchesVault && !services.vault.isUnlocked) host.unlockVault { services.transfers.retry(id) } else services.transfers.retry(id)
+    }
 
     private fun onTransfer(status: TransferStatus) {
         val text = TransferText.describe(status)
@@ -1590,7 +1793,7 @@ class BrowseScreen(
             TransferState.FAILED -> {
                 transferTouches[status.id]?.let { forgetSaved(it) }
                 bannerAction.text = "Retry"
-                bannerAction.setOnClickListener { services.transfers.retry(status.id); }
+                bannerAction.setOnClickListener { retryTransfer(status.id) }
                 bannerAction.visibility = View.VISIBLE
                 load()
                 services.main.postDelayed(hideBanner, 8000)
@@ -1631,15 +1834,23 @@ class BrowseScreen(
 
     fun startSearch() {
         if (!hasPlace()) return
+        val foldersBefore = foldersShown()
         searching = true
         clearSelectionSilently()
         searchField.setText("")
+        // While searching, the Gallery's albums and the Music folders give way to the files inside them, so a song or a picture can be found.
+        if (foldersBefore) load()
         renderHeader()
         searchField.requestFocus()
         (activity.getSystemService(Activity.INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(searchField, 0)
     }
 
-    private fun exitSearch() { closeSearchUi(); shown = tabbed(allEntries); adapter.submit(shown); showEmptyIfNeeded(); renderHeader() }
+    private fun exitSearch() {
+        closeSearchUi()
+        // The Gallery's albums and the Music folders were swapped for the plain list of files while searching: bring them back.
+        if (category != null && albumFolder == null && (category == Category.AUDIO || galleryTab == GalleryTab.ALBUMS)) { load(); renderHeader(); return }
+        shown = allEntries; adapter.submit(shown); showEmptyIfNeeded(); renderHeader()
+    }
 
     private fun closeSearchUi() {
         searching = false
@@ -1659,7 +1870,7 @@ class BrowseScreen(
         query = text.trim()
         searchRunnable?.let { services.main.removeCallbacks(it) }
         searchToken.cancel()
-        if (query.isEmpty()) { shown = tabbed(allEntries); adapter.submit(shown); showEmptyIfNeeded(); renderHeader(); return }
+        if (query.isEmpty()) { shown = allEntries; adapter.submit(shown); showEmptyIfNeeded(); renderHeader(); return }
         searchRunnable = Runnable { runSearch() }.also { services.main.postDelayed(it, 300) }
     }
 
@@ -1667,10 +1878,10 @@ class BrowseScreen(
         val q = query
         if (q.isEmpty()) return
         val cat = category
-        if (cat != null && !settings.searchAllLocations) {
+        if (cat != null) {
             // Inside a category the list is already in memory: filter it.
             val hits = ItemFilter.byName(allEntries.map { it.item }, q)
-            shown = tabbed(allEntries.filter { e -> hits.any { it === e.item } })
+            shown = allEntries.filter { e -> hits.any { it === e.item } }
             adapter.submit(shown); showEmptyIfNeeded(); renderHeader()
             return
         }

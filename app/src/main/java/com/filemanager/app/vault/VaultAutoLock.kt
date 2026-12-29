@@ -1,6 +1,6 @@
 package com.filemanager.app.vault
 
-/** How soon the vault locks itself after the person leaves File Manager. */
+/** How soon the vault locks itself after the person leaves File Manager (it also locks the moment they leave the vault itself). */
 enum class LockAfter(val label: String, val ms: Long) {
     NOW("As soon as I leave File Manager", 0L),
     ONE_MINUTE("After 1 minute", 60_000L),
@@ -8,7 +8,7 @@ enum class LockAfter(val label: String, val ms: Long) {
 
     companion object {
         const val KEY = "fm.vault_lock_after"
-        fun parse(stored: String?): LockAfter = values().firstOrNull { it.name == stored } ?: ONE_MINUTE
+        fun parse(stored: String?): LockAfter = values().firstOrNull { it.name == stored } ?: NOW
     }
 }
 

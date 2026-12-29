@@ -3,8 +3,13 @@ package com.filemanager.app.storage
 import com.filemanager.app.FileClassifier
 import com.filemanager.app.FileType
 
-/** The groups on the Home screen. Downloads is a place (the Download folder), the others are kinds of file. */
+/**
+ * The kinds of file the app groups. Home shows three of them ([HomeCategories]): Gallery (pictures and videos together), Audio (shown as
+ * Music, folder by folder) and APK (shown as Apps). Images and Videos on their own are what the storage analyzer counts; Downloads is a place.
+ */
 enum class Category(val id: String, val label: String) {
+    /** Every picture and every video of this device in one list: what Home calls Gallery. */
+    GALLERY("gallery", "Gallery"),
     IMAGES("images", "Images"),
     VIDEOS("videos", "Videos"),
     AUDIO("audio", "Audio"),
@@ -19,9 +24,31 @@ enum class Category(val id: String, val label: String) {
     }
 }
 
-/** The categories Home shows: the six people use daily, in two full rows of three. Archives and Other still exist as categories but have no tile. */
+/** The categories Home shows, in one row of three tiles. Documents and Downloads are ordinary folders in Browse; they have no tile. */
 object HomeCategories {
-    val ALL: List<Category> = listOf(Category.IMAGES, Category.VIDEOS, Category.AUDIO, Category.DOCUMENTS, Category.DOWNLOADS, Category.APK)
+    val ALL: List<Category> = listOf(Category.GALLERY, Category.AUDIO, Category.APK)
+
+    /** What the person reads on the tile and at the top of the screen: Gallery, Music, Apps. */
+    fun title(c: Category): String = when (c) {
+        Category.GALLERY -> "Gallery"
+        Category.AUDIO -> "Music"
+        Category.APK -> "Apps"
+        else -> c.label
+    }
+
+    /** What an empty screen of the category says. */
+    fun emptyText(c: Category): String = when (c) {
+        Category.GALLERY -> "No photos or videos"
+        Category.AUDIO -> "No music"
+        Category.APK -> "No apps"
+        else -> "Nothing here"
+    }
+
+    /** What one file of the category is called in a count: "1,204 items", "86 songs", "12 files". */
+    fun countText(c: Category, n: Int): String = when (c) {
+        Category.AUDIO -> if (n == 1) "1 song" else "$n songs"
+        else -> if (n == 1) "1 item" else "$n items"
+    }
 }
 
 /** What a MediaStore query needs: a WHERE clause with `?` placeholders and its arguments. */
@@ -44,6 +71,7 @@ object Categories {
 
     /** The extensions that define [category]; empty for DOWNLOADS (a place) and OTHER (whatever is left). */
     fun extensions(category: Category): Set<String> = when (category) {
+        Category.GALLERY -> FileClassifier.extensionsOf(FileType.IMAGE) + FileClassifier.extensionsOf(FileType.VIDEO)
         Category.IMAGES -> FileClassifier.extensionsOf(FileType.IMAGE)
         Category.VIDEOS -> FileClassifier.extensionsOf(FileType.VIDEO)
         Category.AUDIO -> FileClassifier.extensionsOf(FileType.AUDIO)
@@ -70,6 +98,7 @@ object Categories {
 
     fun matches(category: Category, fileName: String): Boolean = when (category) {
         Category.DOWNLOADS -> true
+        Category.GALLERY -> of(fileName).let { it == Category.IMAGES || it == Category.VIDEOS }
         else -> of(fileName) == category
     }
 
@@ -90,6 +119,7 @@ object Categories {
      * OTHER excludes every extension that has a category of its own and every folder, so the groups never overlap.
      */
     fun selection(category: Category, downloadsRoot: String? = null): Selection? = when (category) {
+        Category.GALLERY -> Selection("(media_type = ? OR media_type = ?)", listOf("1", "3"))
         Category.IMAGES -> Selection("media_type = ?", listOf("1"))
         Category.AUDIO -> Selection("media_type = ?", listOf("2"))
         Category.VIDEOS -> Selection("media_type = ?", listOf("3"))
@@ -109,6 +139,6 @@ object Categories {
      */
     const val QUERY_ORDER = "date_modified DESC"
 
-    /** Whether the media kinds are shown as a picture grid (Images, Videos) instead of rows. */
-    fun isVisual(category: Category): Boolean = category == Category.IMAGES || category == Category.VIDEOS
+    /** Whether the media kinds are shown as a picture grid (the Gallery, Images, Videos) instead of rows. */
+    fun isVisual(category: Category): Boolean = category == Category.GALLERY || category == Category.IMAGES || category == Category.VIDEOS
 }

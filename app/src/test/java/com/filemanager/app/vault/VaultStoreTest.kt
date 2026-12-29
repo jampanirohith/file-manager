@@ -262,8 +262,9 @@ class VaultStoreTest {
     }
 
     @Test fun theLockChoiceIsReadSafely() {
-        assertEquals(LockAfter.ONE_MINUTE, LockAfter.parse(null))
-        assertEquals(LockAfter.ONE_MINUTE, LockAfter.parse("garbage"))
+        assertEquals(LockAfter.NOW, LockAfter.parse(null))
+        assertEquals(LockAfter.NOW, LockAfter.parse("garbage"))
+        assertEquals(LockAfter.ONE_MINUTE, LockAfter.parse("ONE_MINUTE"))
         assertEquals(LockAfter.FIVE_MINUTES, LockAfter.parse("FIVE_MINUTES"))
         assertEquals(LockAfter.NOW, LockAfter.parse("NOW"))
     }

@@ -121,6 +121,12 @@ object VideoLogic {
     /** 0 follows the sensor, 1 is locked to landscape, 2 to portrait. Each press of the rotate button moves to the next one. */
     fun nextOrientation(current: Int): Int = (current.coerceIn(0, 2) + 1) % 3
 
+    /**
+     * Whether locking the orientation does anything. From Android 16 an app that targets it has every orientation request ignored on a
+     * screen at least 600 dp wide (a tablet, an unfolded foldable), so there the rotate button would only look broken and is left out.
+     */
+    fun orientationLockWorks(smallestWidthDp: Int, sdk: Int): Boolean = !(sdk >= 36 && smallestWidthDp >= 600)
+
     // ---- repeat ---------------------------------------------------------------------------------------------------
 
     /** What happens when a video reaches its end: nothing (the queue goes on), the same video again, or the whole queue again. */

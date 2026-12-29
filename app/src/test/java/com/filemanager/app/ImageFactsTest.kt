@@ -48,6 +48,7 @@ class ImageFactsTest {
         assertFalse(text.contains("Google Google"))
         assertTrue(text.contains("1/250 s · f/1.7 · ISO 100 · 7 mm"))
         assertTrue(text.contains("Rotated 90° clockwise (applied when shown)"))
-        assertTrue(text.contains("contains location data"))
+        assertTrue(text.contains("Location\nIncluded in this photo"))
+        assertFalse("only that the photo has a place, never where", text.contains("°N") || text.contains("°S"))
     }
 }

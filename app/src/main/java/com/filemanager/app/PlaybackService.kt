@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -16,6 +17,7 @@ import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
+import com.filemanager.app.util.ErrorSkips
 import com.filemanager.app.util.SleepTimer
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -26,6 +28,8 @@ class PlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private val stateHandler = Handler(Looper.getMainLooper())
+    // A song that cannot be played (a damaged file, one that was deleted) must not stop the music: the next one is tried.
+    private val errorSkips = ErrorSkips()
 
     // The sleep timer lives here, not in the music screen, so it still fires after the screen is closed.
     private val sleep = SleepTimer()
@@ -49,6 +53,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        alive = true
 
         val renderersFactory = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
@@ -69,14 +74,27 @@ class PlaybackService : MediaSessionService() {
             .build()
             .apply {
                 setHandleAudioBecomingNoisy(true)
+                // The start of the next song is read while this one plays (about five seconds of it), so one follows the other without a gap.
+                preloadConfiguration = ExoPlayer.PreloadConfiguration(5_000_000L)
                 addListener(object : Player.Listener {
                     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                         // "End of this track": ExoPlayer pauses at the end of the item, which is the moment the timer is spent.
                         if (sleep.mode == SleepTimer.Mode.END_OF_TRACK &&
                             reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) clearSleep()
                     }
-                    override fun onIsPlayingChanged(isPlaying: Boolean) = saveCurrentPosition()
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        if (isPlaying) errorSkips.reset()
+                        saveCurrentPosition()
+                    }
                     override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) = saveCurrentPosition()
+                    override fun onPlayerError(error: PlaybackException) {
+                        // The player stops at a song it cannot read; it goes on to the next one (and gives up after a run of failures in a row).
+                        val current = player ?: return
+                        if (errorSkips.shouldSkip(current.hasNextMediaItem())) {
+                            current.seekToNextMediaItem()
+                            current.prepare()
+                        }
+                    }
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) saveCurrentPosition()
                     }
@@ -165,6 +183,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        alive = false
         saveCurrentPosition()
         stateHandler.removeCallbacks(stateSaver)
         stateHandler.removeCallbacks(sleepTick)
@@ -173,5 +192,15 @@ class PlaybackService : MediaSessionService() {
         player?.release()
         player = null
         super.onDestroy()
+    }
+
+    companion object {
+        /**
+         * True while the service exists. The music bar of the Music screen connects only when it does (or when a song is started), so opening
+         * Music never starts the player by itself.
+         */
+        @Volatile
+        var alive = false
+            private set
     }
 }

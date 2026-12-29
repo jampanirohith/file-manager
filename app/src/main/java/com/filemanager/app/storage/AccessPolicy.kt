@@ -52,6 +52,6 @@ object AccessPolicy {
     fun canList(category: Category, mode: AccessMode): Boolean = when (mode) {
         AccessMode.FULL -> true
         AccessMode.NONE -> false
-        AccessMode.LIMITED_MEDIA -> category == Category.IMAGES || category == Category.VIDEOS || category == Category.AUDIO
+        AccessMode.LIMITED_MEDIA -> category == Category.GALLERY || category == Category.IMAGES || category == Category.VIDEOS || category == Category.AUDIO
     }
 }

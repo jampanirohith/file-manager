@@ -78,7 +78,7 @@ object ImageFacts {
         exif.focalLengthMm?.takeIf { it > 0 }?.let { settings.add(focalLength(it)) }
         if (settings.isNotEmpty()) lines.add("Exposure\n" + settings.joinToString(" · "))
         if (exif.orientation > 1) lines.add("Orientation\n" + orientationLabel(exif.orientation) + " (applied when shown)")
-        if (exif.hasLocation) lines.add("Location\nThis photo contains location data. File Manager doesn't display or share it separately.")
+        if (exif.hasLocation) lines.add("Location\nIncluded in this photo")
         return lines.joinToString("\n\n")
     }
 }

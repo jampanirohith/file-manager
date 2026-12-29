@@ -37,7 +37,7 @@ class VaultGate(private val activity: ComponentActivity) {
     fun open(then: () -> Unit) {
         when {
             session.isUnlocked -> then()
-            !session.exists() -> explain(then)
+            !session.exists() -> setUp(then)
             else -> unlock(then)
         }
     }
@@ -51,14 +51,6 @@ class VaultGate(private val activity: ComponentActivity) {
     fun dismiss() = auth.dismiss()
 
     // ---- Setting up ---------------------------------------------------------------------------------------
-
-    private fun explain(then: () -> Unit) {
-        FmDialogs.confirm(
-            activity, "Private vault",
-            "Files you move here are encrypted and open with your fingerprint or screen lock. You will get a recovery code once; keep it safe.",
-            "Set up"
-        ) { setUp(then) }
-    }
 
     private fun setUp(then: () -> Unit) {
         if (!auth.hasScreenLock()) { needScreenLock(); return }
@@ -84,7 +76,7 @@ class VaultGate(private val activity: ComponentActivity) {
     }
 
     private fun askForSetup(then: () -> Unit) {
-        auth.request("Set up the private vault", "Confirm to create it") { r ->
+        auth.request("Set up the private vault", "Files in it are encrypted. You will get a recovery code once.") { r ->
             when (r) {
                 DeviceAuth.Result.OK -> finishSetUp(then)
                 DeviceAuth.Result.NO_LOCK -> { VaultDeviceKey.delete(); needScreenLock() }

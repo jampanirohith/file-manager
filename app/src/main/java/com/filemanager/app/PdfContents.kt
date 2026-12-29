@@ -1,7 +1,6 @@
 package com.filemanager.app
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
@@ -12,10 +11,6 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
-import android.text.InputType
-import android.view.ViewGroup
-import android.widget.EditText
-import android.widget.FrameLayout
 import android.widget.Toast
 import java.io.File
 import java.io.FileInputStream
@@ -67,33 +62,6 @@ object PdfContents {
         } finally {
             runCatching { copy?.delete() }
         }
-    }
-
-    fun askPage(activity: Activity, current: Int, total: Int, onGoToPage: (Int) -> Unit) {
-        val input = EditText(activity).apply {
-            hint = if (total > 0) "Page (1–$total)" else "Page number"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setSingleLine(true)
-            setText((current + 1).toString())
-            selectAll()
-            setTextColor(ViewerUtils.FOREGROUND)
-            setHintTextColor(ViewerUtils.TERTIARY)
-        }
-        val frame = FrameLayout(activity).apply {
-            val side = (24 * resources.displayMetrics.density).toInt()
-            setPadding(side, (8 * resources.displayMetrics.density).toInt(), side, 0)
-            addView(input, ViewGroup.LayoutParams(-1, -2))
-        }
-        AlertDialog.Builder(activity)
-            .setTitle("Go to page")
-            .setView(frame)
-            .setPositiveButton("Go") { _, _ ->
-                val n = input.text.toString().trim().toIntOrNull() ?: return@setPositiveButton
-                val page = if (total > 0) n.coerceIn(1, total) else n.coerceAtLeast(1)
-                onGoToPage(page - 1)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     /** Hands the original PDF bytes to the system print framework (it prints PDFs directly). */

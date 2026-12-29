@@ -96,12 +96,12 @@ class FileManager34Test {
 
     // ---- Home and the theme -------------------------------------------------------------------------------------
 
-    @Test fun homeShowsSixCategoriesInTwoFullRowsOfThree() {
+    @Test fun homeShowsThreeTilesInOneRow() {
         val home = source("fm/HomeScreen.kt")
         assertTrue("three to a row on a phone", home.contains("COMPACT(10_000, 3, 1)"))
         val shown = com.filemanager.app.storage.HomeCategories.ALL
-        assertEquals(6, shown.size)
-        assertEquals(0, shown.size % 3)
+        assertEquals(3, shown.size)
+        assertEquals(listOf("Gallery", "Music", "Apps"), shown.map { com.filemanager.app.storage.HomeCategories.title(it) })
         assertFalse("Archives has no tile on Home", com.filemanager.app.storage.Category.ARCHIVES in shown)
         assertFalse("Other has no tile on Home", com.filemanager.app.storage.Category.OTHER in shown)
         assertEquals("every shown category is a real one, listed once", shown.size, shown.toSet().size)

@@ -44,7 +44,14 @@ class VaultProvider(private val session: VaultSession, override val label: Strin
         if (name.isBlank() || name.length > 255 || name.contains('/') || name == "." || name == "..") throw StorageException(StorageException.Kind.INVALID, "That name can't be used")
     }
 
-    override fun getItem(itemId: String): StorageItem? = session.read { index, _ -> index.get(itemId)?.let { item(it, index) } }
+    /** The vault itself, which is only a name and what it allows, so it can be listed among the storages (and offered as a destination) while it is locked. */
+    private fun root(): StorageItem = StorageItem(
+        storageId = ID, itemId = VaultIndex.ROOT, parentId = null, name = label, isDirectory = true, size = -1L, modifiedAt = 0L,
+        capabilities = CAPABILITIES, isHidden = false, offlineState = OfflineState.LOCAL, isVirtual = true
+    )
+
+    override fun getItem(itemId: String): StorageItem? =
+        if (itemId == VaultIndex.ROOT) root() else session.read { index, _ -> index.get(itemId)?.let { item(it, index) } }
 
     override fun listChildren(parentId: String): List<StorageItem> = session.read { index, _ ->
         val parent = index.get(parentId)
@@ -136,8 +143,10 @@ class VaultProvider(private val session: VaultSession, override val label: Strin
         catch (e: IllegalArgumentException) { throw StorageException(StorageException.Kind.INVALID, e.message ?: "Can't move there") }
     }
 
-    override fun search(rootItemId: String, query: String, limit: Int, cancel: CancelToken): List<StorageItem> = session.read { index, _ ->
-        index.search(rootItemId, query, limit).map { item(it, index) }
+    override fun search(rootItemId: String, query: String, limit: Int, cancel: CancelToken): List<StorageItem> {
+        // Searching is for the screens only: once the person has locked the vault it finds nothing, even while a transfer still holds the key.
+        if (!session.isUnlocked) throw StorageException(StorageException.Kind.DENIED, "The private vault is locked")
+        return session.read { index, _ -> index.search(rootItemId, query, limit).map { item(it, index) } }
     }
 
     override fun pathChain(itemId: String): List<StorageItem> = session.read { index, _ -> index.chain(itemId).map { item(it, index) } }

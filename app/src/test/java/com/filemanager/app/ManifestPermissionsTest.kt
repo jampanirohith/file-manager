@@ -42,8 +42,7 @@ class ManifestPermissionsTest {
                 "REQUEST_INSTALL_PACKAGES",          // 3.8: lets File Manager be switched on under "Install unknown apps" and hand an APK to Android's installer
                 "USE_BIOMETRIC",                     // 3.8: the private vault unlocks with the phone's fingerprint, face or screen lock
                 "QUERY_ALL_PACKAGES",                // 3.8: the storage analyzer lists installed apps (including system apps) to show their size
-                "PACKAGE_USAGE_STATS",               // 3.8: app, data and cache sizes; a special access the person switches on in Android's settings
-                "REQUEST_DELETE_PACKAGES"            // 3.8: lets the analyzer hand an app to Android's own uninstall screen
+                "PACKAGE_USAGE_STATS"                // 3.8: app, data and cache sizes; a special access the person switches on in Android's settings
             ),
             declared
         )
@@ -87,9 +86,9 @@ class ManifestPermissionsTest {
     }
 
     @Test
-    fun onlyTheLauncherTheRouterAndTheMediaServiceAcceptOutsideIntents() {
+    fun onlyTheLauncherTheRoutersAndTheMediaServiceAcceptOutsideIntents() {
         val exported = Regex("""<(activity|service)\s[^>]*?android:name="([^"]+)"[^>]*?android:exported="true"""", RegexOption.DOT_MATCHES_ALL)
             .findAll(manifest).map { it.groupValues[2] }.toList()
-        assertEquals(listOf(".fm.FileManagerActivity", ".MainActivity", ".PlaybackService"), exported)
+        assertEquals(listOf(".fm.FileManagerActivity", ".MainActivity", ".ShareSaveActivity", ".PlaybackService"), exported)
     }
 }

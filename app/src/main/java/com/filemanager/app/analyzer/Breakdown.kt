@@ -21,7 +21,7 @@ object Breakdown {
         val kinds = listOf(Category.IMAGES, Category.VIDEOS, Category.AUDIO, Category.DOCUMENTS, Category.ARCHIVES, Category.APK, Category.OTHER)
         for (k in kinds) {
             val bytes = byCategory[k] ?: 0L
-            if (bytes > 0) out += Slice(k.id, if (k == Category.OTHER) "Other files" else k.label, bytes, k)
+            if (bytes > 0) out += Slice(k.id, if (k == Category.OTHER) "Other" else k.label, bytes, k)
         }
         if (appsBytes > 0) out += Slice(APPS, "Apps", appsBytes, null)
         if (used >= 0) {
@@ -31,4 +31,13 @@ object Breakdown {
         }
         return out.sortedByDescending { it.bytes }
     }
+
+    /** The order the overview lists its kinds in, the same on every phone (like Android's own storage screen), not by size. */
+    val DISPLAY_ORDER: List<String> = listOf(
+        Category.IMAGES.id, Category.VIDEOS.id, Category.AUDIO.id, Category.DOCUMENTS.id, Category.ARCHIVES.id, Category.APK.id, APPS, Category.OTHER.id, SYSTEM
+    )
+
+    /** [slices] in [DISPLAY_ORDER]. A slice with an id that is not listed goes last. */
+    fun inDisplayOrder(slices: List<Slice>): List<Slice> =
+        slices.sortedBy { s -> DISPLAY_ORDER.indexOf(s.id).let { if (it < 0) DISPLAY_ORDER.size else it } }
 }

@@ -202,7 +202,8 @@ internal class VideoChrome(
         val crowded = !utilityOnOwnRow && widthPx in 1 until dp(if (hasQueue) 460 else 400)
         loopButton.visibility = if (crowded) View.GONE else View.VISIBLE
         aspectButton.visibility = if (crowded) View.GONE else View.VISIBLE
-        orientationButton.visibility = if (crowded) View.GONE else View.VISIBLE
+        val canLock = com.filemanager.app.video.VideoLogic.orientationLockWorks(context.resources.configuration.smallestScreenWidthDp, android.os.Build.VERSION.SDK_INT)
+        orientationButton.visibility = if (crowded || !canLock) View.GONE else View.VISIBLE
         rewButton.visibility = if (showSkips) View.VISIBLE else View.GONE
         ffButton.visibility = if (showSkips) View.VISIBLE else View.GONE
     }

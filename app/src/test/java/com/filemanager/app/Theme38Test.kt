@@ -2,8 +2,7 @@ package com.filemanager.app
 
 import com.filemanager.app.storage.ThemeChoice
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -131,10 +130,21 @@ class Theme38Test {
         }
     }
 
-    @Test fun aPictureNearAQuarterTurnIsStraightenedAndOneInBetweenIsLeftAlone() {
-        assertEquals(0f, TwistMath.snapTarget(4f)!!, 0f); assertEquals(90f, TwistMath.snapTarget(97f)!!, 0f); assertEquals(180f, TwistMath.snapTarget(-175f)!!, 0f)
-        assertEquals(-90f, TwistMath.snapTarget(-85f)!!, 0f); assertEquals(0f, TwistMath.snapTarget(358f)!!, 0f)
-        assertNull(TwistMath.snapTarget(45f)); assertNull(TwistMath.snapTarget(30f)); assertNotNull(TwistMath.snapTarget(TwistMath.SNAP_DEGREES))
-        assertNull(TwistMath.snapTarget(TwistMath.SNAP_DEGREES + 1f))
+    @Test fun aTwistTurnsThePictureOneQuarterAtATimeAndNeverFreely() {
+        // nothing happens until the fingers have turned a real step, in either direction
+        assertEquals(0, TwistMath.stepFor(0f)); assertEquals(0, TwistMath.stepFor(8f)); assertEquals(0, TwistMath.stepFor(-29.9f))
+        assertEquals(1, TwistMath.stepFor(TwistMath.STEP_DEGREES)); assertEquals(1, TwistMath.stepFor(75f))
+        assertEquals(-1, TwistMath.stepFor(-TwistMath.STEP_DEGREES)); assertEquals(-1, TwistMath.stepFor(-100f))
+        // however far the fingers went at once, it is one quarter (the next turn starts counting from nothing)
+        for (a in listOf(30f, 45f, 90f, 179f, -30f, -91f, -179f)) assertTrue("$a", TwistMath.stepFor(a) in -1..1)
+    }
+
+    @Test fun theTwistingCodeNeverFollowsTheFingersFreely() {
+        val src = File(resDir().parentFile, "java/com/filemanager/app/ZoomImageView.kt").readText()
+        // the picture is only ever turned through the quarter-turn animation, never by rotating the matrix with the finger angle
+        assertFalse(src.contains("userMatrix.postRotate(d, fx, fy)"))
+        assertTrue(src.contains("turnQuarters(step)"))
+        assertTrue(src.contains("TwistMath.stepFor(twistTravelled)"))
+        assertTrue(src.contains("rotationQuarter = (((rotationQuarter + Math.round(target)) % 360) + 360) % 360"))
     }
 }

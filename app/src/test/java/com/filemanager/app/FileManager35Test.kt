@@ -3,7 +3,6 @@ package com.filemanager.app
 import com.filemanager.app.fm.HomeStorageLayout
 import com.filemanager.app.storage.Albums
 import com.filemanager.app.storage.Category
-import com.filemanager.app.storage.DocTab
 import com.filemanager.app.storage.DurationText
 import com.filemanager.app.storage.HomeCategories
 import com.filemanager.app.storage.SizeGroups
@@ -50,10 +49,10 @@ class FileManager35Test {
 
     // ---- Home --------------------------------------------------------------------------------------------------------
 
-    @Test fun otherStoragesAreOnePerRowAndHomeLeavesOutArchivesAndOther() {
+    @Test fun otherStoragesAreOnePerRowAndHomeShowsOnlyGalleryMusicAndApps() {
         assertEquals(listOf(listOf("a"), listOf("b"), listOf("c")), HomeStorageLayout.rows(listOf("a", "b", "c")))
-        assertEquals(listOf(Category.IMAGES, Category.VIDEOS, Category.AUDIO, Category.DOCUMENTS, Category.DOWNLOADS, Category.APK), HomeCategories.ALL)
-        assertFalse(HomeCategories.ALL.contains(Category.ARCHIVES)); assertFalse(HomeCategories.ALL.contains(Category.OTHER))
+        assertEquals(listOf(Category.GALLERY, Category.AUDIO, Category.APK), HomeCategories.ALL)
+        for (left in listOf(Category.IMAGES, Category.VIDEOS, Category.DOCUMENTS, Category.DOWNLOADS, Category.ARCHIVES, Category.OTHER)) assertFalse("$left has no tile", HomeCategories.ALL.contains(left))
         val home = source("fm/HomeScreen.kt")
         assertTrue(home.contains("HomeCategories.ALL"))
         assertTrue("one full-width card per other storage", home.contains("wideCard("))
@@ -90,18 +89,10 @@ class FileManager35Test {
         assertEquals("Under 100 KB", SizeGroups.label(10)); assertEquals("Unknown size", SizeGroups.label(-1))
     }
 
-    @Test fun documentTabsSplitWordExcelPowerPointPdfAndText() {
-        assertEquals(DocTab.DOC, DocTab.of("a.DOCX")); assertEquals(DocTab.XLS, DocTab.of("b.xlsx")); assertEquals(DocTab.XLS, DocTab.of("c.csv"))
-        assertEquals(DocTab.PPT, DocTab.of("d.pptx")); assertEquals(DocTab.PDF, DocTab.of("e.pdf")); assertEquals(DocTab.TXT, DocTab.of("f.md"))
-        assertEquals(DocTab.TXT, DocTab.of("noextension"))
-        assertTrue(DocTab.ALL.matches("anything.bin")); assertTrue(DocTab.PDF.matches("x.pdf")); assertFalse(DocTab.PDF.matches("x.docx"))
-        assertEquals(listOf("All", "DOC", "XLS", "PPT", "PDF", "TXT"), DocTab.values().map { it.label })
-    }
-
     @Test fun categoryScreensFollowTheReference() {
         val screen = source("fm/BrowseScreen.kt")
-        assertTrue("Photos opens as albums first", screen.contains("Albums.group("))
-        assertTrue("Documents has its tabs", screen.contains("DocTab.values()"))
+        assertTrue("the Gallery has an Albums tab", screen.contains("Albums.group("))
+        assertTrue("the Gallery has its tabs", screen.contains("GalleryTab.values()"))
         assertTrue("a list sorted by size gets size headings", screen.contains("SizeGroups.label"))
         assertTrue("a grid / list toggle in the top bar", screen.contains("private val viewButton"))
         val adapter = source("fm/BrowseAdapter.kt")
@@ -209,7 +200,7 @@ class FileManager35Test {
         assertFalse("no exists() / canWrite() per file", list.contains(".exists()") || list.contains("canWrite()"))
         val browse = source("fm/BrowseScreen.kt")
         assertTrue(browse.contains("FOLDER_COUNTS_BEFORE_SHOWING")); assertTrue(browse.contains("private fun countFolders("))
-        assertTrue("an unchanged reload does not redraw the rows", source("fm/BrowseAdapter.kt").contains("if (!same) notifyDataSetChanged()"))
+        assertTrue("an unchanged reload does not redraw the rows", source("fm/BrowseAdapter.kt").substringAfter("fun submit(").substringBefore("private fun same(").contains("if (same) return"))
     }
 
     @Test fun aDebugBuildReportsMainThreadFileAndNetworkWork() {

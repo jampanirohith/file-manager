@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
@@ -19,7 +20,7 @@ import com.filemanager.app.R
 import com.filemanager.app.UvPalette
 import com.filemanager.app.ViewerUi
 import com.filemanager.app.ViewerUtils
-import com.filemanager.app.storage.LocalStorageProvider
+import com.filemanager.app.storage.HeadedRows
 import com.filemanager.app.storage.PathUtil
 import com.filemanager.app.storage.StorageItem
 import com.filemanager.app.storage.ViewMode
@@ -34,10 +35,13 @@ class Entry(
     val storageKind: com.filemanager.app.storage.LocationKind? = null,
     val disabled: Boolean = false,
     val unavailable: Boolean = false,
-    /** Set for a card of the Photos album grid (the folder, its cover picture and the number of pictures); null for a file or a folder. */
-    val album: com.filemanager.app.storage.Album? = null
+    /** Set for a card of the Gallery's Albums (or a row of the Music folders): the folder, its cover and how many files it holds; null for a file or a folder. */
+    val album: com.filemanager.app.storage.Album? = null,
+    /** What the row is called when that is not the file name (a song is shown without its extension). */
+    val title: String? = null
 ) {
-    val key: String get() = item.storageId + "|" + item.itemId
+    /** Made once, when the entry is: it is asked for on every bind, every selection check and every thumbnail request. */
+    val key: String = item.storageId + "|" + item.itemId
 }
 
 /** What the adapter needs to know from the screen that owns it. */
@@ -49,8 +53,16 @@ interface BrowseCallbacks {
     /** True when a row cannot be chosen right now (a file while a destination folder is being picked). */
     fun isDimmed(entry: Entry): Boolean
     fun viewMode(): ViewMode
-    /** True when pictures and videos are shown as an edge-to-edge grid of thumbnails without names (Images and Videos on Home). */
+    /** True when pictures and videos are shown as an edge-to-edge grid of thumbnails without names (the Gallery). */
     fun mediaGrid(): Boolean
+    /** True while the folders of Music are shown: each one is a row with a shuffle button of its own. */
+    fun albumRows(): Boolean
+    /** The shuffle button of a Music folder row. */
+    fun onShuffle(entry: Entry)
+    /** The heading that starts at each of [entries] (null for none), or null when the list is not grouped. Used for the dates of the Gallery. */
+    fun headings(entries: List<Entry>): List<String?>?
+    /** True for the song of Music that plays now: its name is drawn in the accent colour with a note at the end of the row. */
+    fun isNowPlaying(entry: Entry): Boolean
 }
 
 /** Square view whose height follows its width, for grid thumbnails. */
@@ -67,26 +79,41 @@ class BrowseAdapter(
     private var entries: List<Entry> = emptyList()
     private val p = UvPalette.from(context)
 
+    /** The heading that starts at each entry (null: none) while the list is grouped by day; null when it is not. */
+    private var headings: List<String?>? = null
+    /** Which row holds which entry or heading while the list is grouped; null when it is not. */
+    private var grouped: HeadedRows? = null
+
     fun submit(list: List<Entry>) {
-        val same = entries.size == list.size && entries.indices.all { i -> same(entries[i], list[i]) }
+        val heads = callbacks.headings(list)?.takeIf { h -> h.any { it != null } }
+        val same = entries.size == list.size && headings == heads && entries.indices.all { i -> same(entries[i], list[i]) }
         entries = list
+        headings = heads
         // Home, resume and a finished sync all reload the folder: when nothing in it changed the rows are left alone (no flicker, no rebinding).
-        if (!same) notifyDataSetChanged()
+        if (same) return
+        grouped = heads?.let { HeadedRows(list.size, it) }
+        notifyDataSetChanged()
     }
 
     private fun same(a: Entry, b: Entry) =
-        a.item == b.item && a.subtitle == b.subtitle && a.disabled == b.disabled && a.unavailable == b.unavailable && a.storageKind == b.storageKind && a.album?.cover == b.album?.cover && a.album?.count == b.album?.count
+        a.item == b.item && a.subtitle == b.subtitle && a.disabled == b.disabled && a.unavailable == b.unavailable && a.storageKind == b.storageKind && a.album?.cover == b.album?.cover && a.album?.count == b.album?.count && a.title == b.title
 
     /** Rows whose second line was filled in after the list was shown (the number of items in a folder). */
     fun entriesChanged(changed: Collection<Entry>) {
         val set = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Entry, Boolean>())
         set.addAll(changed)
-        for (i in entries.indices) if (entries[i] in set) notifyItemChanged(i)
+        for (i in entries.indices) if (entries[i] in set) notifyItemChanged(grouped?.rowOf(i) ?: i)
     }
-    fun entryAt(position: Int): Entry? = entries.getOrNull(position)
-    override fun getItemCount() = entries.size
+
+    /** True for a day heading (only while the Gallery grid is grouped by day). */
+    fun isHeader(position: Int): Boolean = grouped?.isHeading(position) == true
+    private fun entryIndex(position: Int): Int = grouped?.entryAt(position) ?: position
+    /** The entry shown at [position]; null for a heading or past the end. */
+    fun entryAt(position: Int): Entry? = entryIndex(position).let { if (it >= 0) entries.getOrNull(it) else null }
+    override fun getItemCount() = grouped?.count ?: entries.size
     override fun getItemViewType(position: Int) = when {
-        entries.getOrNull(position)?.album != null -> VIEW_ALBUM
+        isHeader(position) -> VIEW_HEADER
+        entryAt(position)?.album != null -> if (callbacks.albumRows()) VIEW_FOLDER else VIEW_ALBUM
         callbacks.mediaGrid() -> VIEW_MEDIA
         callbacks.viewMode() == ViewMode.GRID -> VIEW_GRID
         else -> VIEW_LIST
@@ -101,24 +128,140 @@ class BrowseAdapter(
             override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0, 0, view.width, view.height, radius) }
         }
     }
+    private val chevronColor = context.getColor(R.color.uv_chevron)
     private val outlineList = rounded(8)
     private val outlineGrid = rounded(12)
+
+    // ---- Icons shared by every row ----------------------------------------------------------------------------
+    // A row used to make its icon again each time it was bound (a page with three paints and two paths, a tinted vector for the arrow, a
+    // ring), several hundred allocations while a list scrolls. The icons never change after they are made, so each kind is made once and
+    // every row that shows it uses the same one (an ImageView only ever sets the same bounds on them). Main thread only.
+    private val pageIcons = HashMap<IconSpec, Drawable>()
+    private val folderIcons = HashMap<FolderIcon.Badge, Drawable>()
+    private val tintedIcons = HashMap<Long, Drawable>()
+    private val rings = HashMap<Int, Drawable>()
+    private var iconDensity = 0f
+
+    private fun pageIcon(name: String): Drawable {
+        val spec = FileIcons.specFor(name)
+        return pageIcons.getOrPut(spec) { FileIcons.page(context, spec) }
+    }
+
+    private fun folderIcon(name: String): Drawable = folderIcons.getOrPut(FileIcons.badgeFor(name)) { FolderIcon(context, FileIcons.badgeFor(name)) }
+
+    private fun tinted(res: Int, color: Int): Drawable? {
+        val key = (res.toLong() shl 32) or (color.toLong() and 0xFFFFFFFFL)
+        tintedIcons[key]?.let { return it }
+        return ViewerUi.icon(context, res, color)?.also { tintedIcons[key] = it }
+    }
+
+    private fun ringIcon(color: Int): Drawable = rings.getOrPut(color) { ring(color) }
+
+    /** The window was drawn at another size (Display size in Settings): the icons are made again at the new one. */
+    private fun checkIconDensity() {
+        val density = context.resources.displayMetrics.density
+        if (density == iconDensity) return
+        iconDensity = density
+        pageIcons.clear(); folderIcons.clear(); tintedIcons.clear(); rings.clear()
+    }
 
     // ---- Holders ------------------------------------------------------------------------------------
 
     private class Holder(
         val root: View, val icon: ImageView, val name: TextView, val sub: TextView?, val trailing: ImageView, var boundKey: String? = null,
         val badge: ImageView? = null, val tile: View? = null, val duration: TextView? = null
-    ) : RecyclerView.ViewHolder(root) { var lastSelected = false }
+    ) : RecyclerView.ViewHolder(root) {
+        var lastSelected = false; var entry: Entry? = null
+        /** Whether the row is drawn as the song that plays, and the typeface its name had before that (put back when the song changes). */
+        var live = false; val nameFace: android.graphics.Typeface? = name.typeface
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder = when (viewType) {
         VIEW_GRID -> createGrid()
         VIEW_MEDIA -> createMedia()
         VIEW_ALBUM -> createAlbum()
+        VIEW_FOLDER -> createFolderRow()
+        VIEW_HEADER -> createHeader()
         else -> createList()
     }
 
-    /** A Photos album: a rounded square cover picture, the folder name under it and how many pictures it holds. */
+    private class HeaderHolder(val text: TextView) : RecyclerView.ViewHolder(text)
+
+    /** The day above a group of pictures in the Gallery: Today, Yesterday, a weekday or a date. */
+    private fun createHeader(): RecyclerView.ViewHolder {
+        val text = TextView(context).apply {
+            textSize = 15f; setTextColor(p.foreground); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            typeface = com.filemanager.app.UvFont.medium
+            setPadding(dp(12), dp(18), dp(12), dp(8))
+            layoutParams = RecyclerView.LayoutParams(-1, -2)
+            androidx.core.view.ViewCompat.setAccessibilityHeading(this, true)
+        }
+        return HeaderHolder(text)
+    }
+
+    /** A Music folder: an orange music tile, the folder name over how many songs it holds, and a shuffle button that plays the folder in random order. */
+    private fun createFolderRow(): Holder {
+        val icon = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setImageDrawable(ViewerUi.icon(context, R.drawable.ic_cat_audio, 0xFFFFFFFF.toInt()))
+        }
+        val tile = FrameLayout(context).apply {
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(context.getColor(R.color.uv_cat_audio)) }
+            addView(icon, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+        }
+        val name = TextView(context).apply { textSize = 15.5f; setTextColor(p.foreground); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        val sub = TextView(context).apply { textSize = 12.5f; setTextColor(p.secondary); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        val texts = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(name, LinearLayout.LayoutParams(-1, -2))
+            addView(sub, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1) })
+        }
+        val shuffle = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setImageDrawable(ViewerUi.icon(context, R.drawable.ic_shuffle, p.secondary))
+            background = ViewerUi.ripple(context, null, 22, p.ripple)
+            isClickable = true; isFocusable = true
+        }
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(64)
+            setPadding(dp(16), dp(6), dp(6), dp(6))
+            layoutParams = RecyclerView.LayoutParams(-1, -2)
+            background = ViewerUi.ripple(context, null, 0, p.ripple)
+            isClickable = true; isFocusable = true
+            addView(tile, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(14) })
+            addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(shuffle, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(4) })
+        }
+        return wire(Holder(row, icon, name, sub, shuffle), shuffle = true)
+    }
+
+    /**
+     * Click handlers are set once, when a row view is made, and read the entry the row shows at that moment: binding a row no longer
+     * allocates four listeners and sets them again, which is what a list does a hundred times a second while it is flung.
+     */
+    private fun wire(h: Holder, shuffle: Boolean = false): Holder {
+        h.root.setOnClickListener { h.entry?.let { callbacks.onClick(it) } }
+        h.root.setOnLongClickListener { h.entry?.let { callbacks.onLongClick(it) }; true }
+        h.tile?.setOnClickListener { h.entry?.let { callbacks.onClick(it) } }
+        h.tile?.setOnLongClickListener { h.entry?.let { callbacks.onLongClick(it) }; true }
+        if (shuffle) h.trailing.setOnClickListener { h.entry?.let { callbacks.onShuffle(it) } }
+        return h
+    }
+
+    private fun bindFolderRow(h: Holder, entry: Entry) {
+        h.entry = entry
+        h.boundKey = entry.key
+        h.name.text = entry.item.name
+        h.sub?.text = entry.subtitle
+        h.root.alpha = 1f
+        h.root.contentDescription = "${entry.item.name}, ${entry.subtitle}"
+        h.trailing.contentDescription = "Shuffle ${entry.item.name}"
+    }
+
+    /** A Gallery album: a rounded square cover picture, the folder name under it and how many pictures it holds. */
     private fun createAlbum(): Holder {
         val icon = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         val radius = dp(18).toFloat()
@@ -133,7 +276,7 @@ class BrowseAdapter(
         val name = TextView(context).apply {
             textSize = 14.5f; setTextColor(p.foreground); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; typeface = com.filemanager.app.UvFont.medium
         }
-        val count = TextView(context).apply { textSize = 12.5f; setTextColor(p.secondary); maxLines = 1 }
+        val count = TextView(context).apply { textSize = 12.5f; setTextColor(p.secondary); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         val cell = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(5), dp(5), dp(5), dp(8))
@@ -143,7 +286,7 @@ class BrowseAdapter(
             addView(name, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6); marginStart = dp(2) })
             addView(count, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(1); marginStart = dp(2) })
         }
-        return Holder(cell, icon, name, count, ImageView(context))
+        return wire(Holder(cell, icon, name, count, ImageView(context)))
     }
 
     /** A square, edge-to-edge picture with a small play mark on videos and the selection circle in the corner. */
@@ -172,7 +315,7 @@ class BrowseAdapter(
             setPadding(dp(1), dp(1), dp(1), dp(1))
             addView(tile, FrameLayout.LayoutParams(-1, -2))
         }
-        return Holder(frame, icon, TextView(context), null, trailing, badge = badge, tile = tile, duration = duration)
+        return wire(Holder(frame, icon, TextView(context), null, trailing, badge = badge, tile = tile, duration = duration))
     }
 
     private fun createList(): Holder {
@@ -202,7 +345,7 @@ class BrowseAdapter(
             addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
             addView(trailing, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(8) })
         }
-        return Holder(row, icon, name, sub, trailing)
+        return wire(Holder(row, icon, name, sub, trailing))
     }
 
     private fun createGrid(): Holder {
@@ -225,26 +368,24 @@ class BrowseAdapter(
             addView(thumb, LinearLayout.LayoutParams(-1, -2))
             addView(name, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
         }
-        return Holder(cell, icon, name, null, trailing)
+        return wire(Holder(cell, icon, name, null, trailing))
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        if (holder is HeaderHolder) { holder.text.text = grouped?.headingAt(position).orEmpty(); return }
         val h = holder as Holder
-        val entry = entries[position]
-        if (entry.album != null) { bindAlbum(h, entry, entry.album); return }
+        val entry = entryAt(position) ?: return
+        if (entry.album != null) { if (h.itemViewType == VIEW_FOLDER) bindFolderRow(h, entry) else bindAlbum(h, entry, entry.album); return }
         val item = entry.item
         val media = callbacks.mediaGrid()
         val grid = media || callbacks.viewMode() == ViewMode.GRID
+        checkIconDensity()
+        h.entry = entry
         h.boundKey = entry.key
-        h.name.text = item.name
+        val name = entry.title ?: item.name
+        h.name.text = name
         h.sub?.text = entry.subtitle
         h.root.alpha = when { callbacks.isDimmed(entry) || entry.disabled -> 0.35f; entry.unavailable -> 0.5f; item.isHidden -> 0.55f; else -> 1f }
-        h.root.setOnClickListener { callbacks.onClick(entry) }
-        h.root.setOnLongClickListener { callbacks.onLongClick(entry); true }
-        if (h.tile != null) {
-            h.tile.setOnClickListener { callbacks.onClick(entry) }
-            h.tile.setOnLongClickListener { callbacks.onLongClick(entry); true }
-        }
 
         val selecting = callbacks.isSelecting()
         val selected = selecting && callbacks.isSelected(entry)
@@ -253,20 +394,26 @@ class BrowseAdapter(
             h.lastSelected = selected
             h.root.background = if (selected) ViewerUi.ripple(context, ColorDrawable((p.accent and 0x00FFFFFF) or 0x24000000), 0, p.ripple) else ViewerUi.ripple(context, null, 0, p.ripple)
         }
-        h.root.contentDescription = item.name + if (selected) ", selected" else ""
-        bindTrailing(h, item, selecting, selected, grid)
+        // The song that plays (Music): name in the accent colour and a note at the end of the row.
+        val live = h.tile == null && !item.isDirectory && callbacks.isNowPlaying(entry)
+        if (live != h.live) {
+            h.live = live
+            h.name.setTextColor(if (live) p.accent else p.foreground)
+            h.name.typeface = if (live) com.filemanager.app.UvFont.medium else h.nameFace
+        }
+        h.root.contentDescription = when { selected -> "$name, selected"; live -> "$name, playing"; else -> name }
+        bindTrailing(h, item, selecting, selected, grid, live)
         bindIcon(h, entry, grid)
         if (h.tile != null) h.icon.alpha = if (selected) 0.55f else 1f
     }
 
     private fun bindAlbum(h: Holder, entry: Entry, album: com.filemanager.app.storage.Album) {
+        h.entry = entry
         h.boundKey = entry.key
         h.name.text = album.name
-        h.sub?.text = album.count.toString()
+        h.sub?.text = entry.subtitle
         h.root.alpha = 1f
-        h.root.contentDescription = "${album.name}, ${album.count}"
-        h.root.setOnClickListener { callbacks.onClick(entry) }
-        h.root.setOnLongClickListener { callbacks.onLongClick(entry); true }
+        h.root.contentDescription = "${album.name}, ${entry.subtitle}"
         h.icon.setImageDrawable(null)
         val px = dp(144)
         val key = entry.key
@@ -275,23 +422,27 @@ class BrowseAdapter(
         services.thumbs.load(album.cover, px, { h.boundKey == key }, apply)
     }
 
-    private fun bindTrailing(h: Holder, item: StorageItem, selecting: Boolean, selected: Boolean, grid: Boolean) {
+    private fun bindTrailing(h: Holder, item: StorageItem, selecting: Boolean, selected: Boolean, grid: Boolean, live: Boolean = false) {
         h.badge?.let { b ->
             val video = !item.isDirectory && com.filemanager.app.FileClassifier.byName(item.name) == com.filemanager.app.FileType.VIDEO
             val length = if (video && item.durationMs > 0) com.filemanager.app.storage.DurationText.format(item.durationMs) else null
             // A video with a known length shows it; one without keeps the small play mark.
             h.duration?.let { d -> d.visibility = if (length != null) View.VISIBLE else View.GONE; d.text = length.orEmpty() }
             b.visibility = if (video && length == null) View.VISIBLE else View.GONE
-            if (video) b.setImageDrawable(ViewerUi.icon(context, R.drawable.ic_play, 0xFFFFFFFF.toInt()))
+            if (video) b.setImageDrawable(tinted(R.drawable.ic_play, 0xFFFFFFFF.toInt()))
         }
         when {
             selecting -> {
                 h.trailing.visibility = View.VISIBLE
-                h.trailing.setImageDrawable(if (selected) ViewerUi.icon(context, R.drawable.ic_check_circle, p.accent) else ring(if (h.tile != null) 0xFFFFFFFF.toInt() else p.tertiary))
+                h.trailing.setImageDrawable(if (selected) tinted(R.drawable.ic_check_circle, p.accent) else ringIcon(if (h.tile != null) 0xFFFFFFFF.toInt() else p.tertiary))
             }
             item.isDirectory && !grid -> {
                 h.trailing.visibility = View.VISIBLE
-                h.trailing.setImageDrawable(ViewerUi.icon(context, R.drawable.ic_chevron_right, context.getColor(R.color.uv_chevron)))
+                h.trailing.setImageDrawable(tinted(R.drawable.ic_chevron_right, chevronColor))
+            }
+            live && !grid -> {
+                h.trailing.visibility = View.VISIBLE
+                h.trailing.setImageDrawable(tinted(R.drawable.ic_music, p.accent))
             }
             else -> h.trailing.visibility = if (grid) View.GONE else View.INVISIBLE
         }
@@ -313,18 +464,18 @@ class BrowseAdapter(
         val kind = entry.storageKind
         if (kind != null) {
             // A storage of the storage list: its own symbol on a round, raised disc.
-            h.icon.setImageDrawable(ViewerUi.icon(context, storageIcon(kind), p.accent))
+            h.icon.setImageDrawable(tinted(storageIcon(kind), p.accent))
             h.icon.setPadding(dp(10), dp(10), dp(10), dp(10))
             h.icon.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(p.surfaceRaised) }
             return
         }
         h.icon.setImageDrawable(when {
             media -> null
-            item.isDirectory -> FileIcons.folder(context, item.name)
-            else -> FileIcons.page(context, item.name)
+            item.isDirectory -> folderIcon(item.name)
+            else -> pageIcon(item.name)
         })
         if (!services.thumbs.wantsThumb(item)) {
-            if (media) h.icon.setImageDrawable(FileIcons.page(context, item.name).also { h.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE })
+            if (media) h.icon.setImageDrawable(pageIcon(item.name).also { h.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE })
             return
         }
         val px = dp(if (media) 112 else if (grid) 144 else 88)
@@ -364,6 +515,8 @@ class BrowseAdapter(
         const val VIEW_GRID = 1
         const val VIEW_MEDIA = 2
         const val VIEW_ALBUM = 3
+        const val VIEW_FOLDER = 4
+        const val VIEW_HEADER = 5
     }
 }
 

@@ -71,7 +71,7 @@ class AppServices private constructor(val app: Application) {
 
     /** Removes the vault from the storages and forgets it: its keys, names and files are deleted. */
     fun deleteVault() {
-        vault.lock()
+        vault.lock(force = true)
         registry.unregister(com.filemanager.app.vault.VaultProvider.ID)
         vault.store.destroy()
         com.filemanager.app.vault.VaultDeviceKey.delete()
@@ -94,7 +94,11 @@ class AppServices private constructor(val app: Application) {
     }
     /** Tells a copy that lost its connection when the network is back (see [com.filemanager.app.storage.ResumableInput]). */
     val network = ConnectivityWait(app)
-    val transfers = TransferManager(Executors.newSingleThreadExecutor(SafeThreads.factory("uv-transfers")), network) { run -> main.post(run) }
+    /** A copy or move into or out of the private vault keeps the vault's key until it is over, so locking the vault never cuts a transfer short. */
+    val transfers = TransferManager(
+        Executors.newSingleThreadExecutor(SafeThreads.factory("uv-transfers")), network,
+        guard = { provider -> if (provider.kind == LocationKind.VAULT) vault.hold() else null }
+    ) { run -> main.post(run) }
     val thumbs = ThumbLoader(app) { registry.get(it) }
     /** Folder listings of paired devices and Drive as they were last seen, so those folders can still be browsed when the location is out of reach. */
     /** Hands videos and songs of other phones and of Drive to the players as local addresses (see StreamOpen). */
@@ -383,16 +387,21 @@ class AppServices private constructor(val app: Application) {
         for (c in com.filemanager.app.storage.HomeCategories.ALL) {
             if (!com.filemanager.app.storage.AccessPolicy.canList(c, mode) || com.filemanager.app.storage.Categories.selection(c) == null) continue
             val snap = try { refreshCategory(c).first } catch (e: Exception) { Diag.log("warm", "${c.id} could not be read", e); continue }
-            when (c) {
-                com.filemanager.app.storage.Category.IMAGES -> {
-                    groups += com.filemanager.app.storage.Albums.group(snap.items).take(48).map { it.cover } to (160 * density).toInt()
-                    groups += snap.items.take(160) to (128 * density).toInt()
-                }
-                com.filemanager.app.storage.Category.VIDEOS -> groups += snap.items.take(80) to (128 * density).toInt()
-                else -> Unit
+            // The Gallery opens on its newest pictures and videos and, on its Albums tab, on the cover of each album: have those ready.
+            if (c == com.filemanager.app.storage.Category.GALLERY) {
+                groups += snap.items.take(160) to (128 * density).toInt()
+                groups += com.filemanager.app.storage.Albums.group(snap.items).take(48).map { it.cover } to (160 * density).toInt()
+            }
+            // Music opens on its folders and a folder on its songs: the covers of the first songs of the first folders are made now, at the size the
+            // song rows ask for, so they are on screen the moment a folder opens.
+            if (c == com.filemanager.app.storage.Category.AUDIO) {
+                val songs = snap.items
+                val first = ArrayList<com.filemanager.app.storage.StorageItem>()
+                for (folder in com.filemanager.app.storage.Albums.folders(songs).take(20)) first += com.filemanager.app.storage.Albums.inFolder(songs, folder.folder).take(8)
+                if (first.isNotEmpty()) groups += first to (88 * density).toInt()
             }
         }
-        if (groups.isNotEmpty()) thumbs.warmAll(groups, 260)
+        if (groups.isNotEmpty()) thumbs.warmAll(groups, 420)
     }
 
     /** Saves the top folders of every connected paired device, so they show at once next time and still show when the device is away. */

@@ -46,6 +46,13 @@ object AppFilter {
         val known = apps.map(pick).filter { it >= 0 }
         return if (known.isEmpty()) -1 else known.sum()
     }
+
+    /** A cache smaller than this is not worth opening an app's page for. */
+    const val WORTH_A_VISIT = 1L shl 20
+
+    /** The apps whose cache is at least [minBytes], the biggest first: the order "Clear all cache" walks through Android's own pages in. */
+    fun withCache(all: List<AppEntry>, minBytes: Long = WORTH_A_VISIT): List<AppEntry> =
+        all.filter { it.cacheBytes >= minBytes }.sortedWith(compareByDescending<AppEntry> { it.cacheBytes }.thenBy { it.label.lowercase() })
 }
 
 /**
@@ -71,10 +78,6 @@ object AppStorage {
     /** Android's own page for one app: Storage there has Clear cache and Clear data. */
     fun appInfoIntent(packageName: String): Intent =
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
-
-    /** The system's confirmation to remove an app. A system app cannot be removed; Android says so itself. */
-    fun uninstallIntent(packageName: String): Intent =
-        Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
 
     /**
      * Android 11 and newer, with all-files access: asks Android to clear the external cache folders of every app, after its own

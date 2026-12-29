@@ -109,6 +109,104 @@ class PdfBookmarksTest {
 
     private val a4 = doubleArrayOf(0.0, 0.0, 595.0, 842.0)
 
+    // ---- Chapters that open and close --------------------------------------------------------------------------------------
+
+    /** Preface, Part I (Chapter 1 (Sections 1.1 and 1.2), Chapter 2), Part II (Chapter 3), Appendix. */
+    private val depths = listOf(0, 0, 1, 2, 2, 1, 0, 1, 0)
+    private val titles = listOf("Preface", "Part I", "Chapter 1", "Section 1.1", "Section 1.2", "Chapter 2", "Part II", "Chapter 3", "Appendix")
+
+    @Test fun aChapterIsAnEntryFollowedByADeeperOne() {
+        assertEquals(setOf(1, 2, 6), PdfOutlineLogic.withChildren(depths))
+        assertTrue(PdfOutlineLogic.hasChildren(depths, 1)); assertTrue(PdfOutlineLogic.hasChildren(depths, 2))
+        for (leaf in listOf(0, 3, 4, 5, 7, 8)) assertFalse("entry $leaf", PdfOutlineLogic.hasChildren(depths, leaf))
+        assertFalse(PdfOutlineLogic.hasChildren(depths, -1)); assertFalse(PdfOutlineLogic.hasChildren(depths, 99))
+        assertFalse(PdfOutlineLogic.hasChildren(emptyList(), 0))
+    }
+
+    @Test fun theChaptersAboveAnEntryAreNearestFirst() {
+        assertEquals(listOf(2, 1), PdfOutlineLogic.ancestorsOf(depths, 4))
+        assertEquals(listOf(1), PdfOutlineLogic.ancestorsOf(depths, 5))
+        assertEquals(listOf(6), PdfOutlineLogic.ancestorsOf(depths, 7))
+        assertEquals(emptyList<Int>(), PdfOutlineLogic.ancestorsOf(depths, 0))
+        assertEquals(emptyList<Int>(), PdfOutlineLogic.ancestorsOf(depths, 8))
+        assertEquals(emptyList<Int>(), PdfOutlineLogic.ancestorsOf(depths, -1))
+        assertEquals(emptyList<Int>(), PdfOutlineLogic.ancestorsOf(depths, 42))
+    }
+
+    @Test fun onlyTheOpenChaptersShowTheirSections() {
+        assertEquals(listOf(0, 1, 6, 8), PdfOutlineLogic.visibleIndices(depths, emptySet()))
+        assertEquals(listOf(0, 1, 2, 5, 6, 8), PdfOutlineLogic.visibleIndices(depths, setOf(1)))
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 8), PdfOutlineLogic.visibleIndices(depths, setOf(1, 2)))
+        assertEquals(depths.indices.toList(), PdfOutlineLogic.visibleIndices(depths, setOf(1, 2, 6)))
+    }
+
+    @Test fun closingAChapterHidesItsOpenSectionsAndOpeningItAgainBringsThemBack() {
+        // Chapter 1 is open inside Part I; closing Part I hides both, but Chapter 1 is still remembered as open.
+        val open = mutableSetOf(1, 2)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 8), PdfOutlineLogic.visibleIndices(depths, open))
+        open.remove(1)
+        assertEquals(listOf(0, 1, 6, 8), PdfOutlineLogic.visibleIndices(depths, open))
+        open.add(1)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 8), PdfOutlineLogic.visibleIndices(depths, open))
+    }
+
+    @Test fun anOutlineWithNoChaptersListsEverythingAndAnEmptyOneListsNothing() {
+        assertEquals(listOf(0, 1, 2), PdfOutlineLogic.visibleIndices(listOf(0, 0, 0), emptySet()))
+        assertEquals(emptyList<Int>(), PdfOutlineLogic.visibleIndices(emptyList(), emptySet()))
+        assertEquals(emptySet<Int>(), PdfOutlineLogic.withChildren(emptyList()))
+    }
+
+    @Test fun theListStartsClosedExceptForTheChaptersAroundTheCurrentSection() {
+        assertEquals(setOf(1, 2), PdfOutlineLogic.initiallyOpen(depths, 4))
+        assertEquals(setOf(1), PdfOutlineLogic.initiallyOpen(depths, 5))
+        assertEquals(emptySet<Int>(), PdfOutlineLogic.initiallyOpen(depths, 0))
+        assertEquals("not reading any chapter yet", emptySet<Int>(), PdfOutlineLogic.initiallyOpen(depths, -1))
+        assertEquals(listOf(0, 1, 2, 5, 6, 8), PdfOutlineLogic.visibleIndices(depths, PdfOutlineLogic.initiallyOpen(depths, 5)))
+    }
+
+    @Test fun aBookWrappedInOneEntryDoesNotOpenAsASingleClosedRow() {
+        assertEquals(setOf(0), PdfOutlineLogic.initiallyOpen(listOf(0, 1, 1, 2, 1), -1))
+        assertEquals(listOf(0, 1, 2, 4), PdfOutlineLogic.visibleIndices(listOf(0, 1, 1, 2, 1), setOf(0)))
+        assertEquals("a wrapper holding one more chapter opens down to its first level of sections", setOf(0), PdfOutlineLogic.initiallyOpen(listOf(0, 1, 2), -1))
+        assertEquals("a lone entry with nothing in it has nothing to open", emptySet<Int>(), PdfOutlineLogic.initiallyOpen(listOf(0), -1))
+        assertEquals(emptySet<Int>(), PdfOutlineLogic.initiallyOpen(emptyList(), -1))
+    }
+
+    @Test fun aSearchShowsEachMatchWithTheChaptersAroundItInDocumentOrder() {
+        assertEquals(listOf(1, 2, 4), PdfOutlineLogic.searchResults(titles, depths, "1.2"))
+        assertEquals(listOf(1, 2, 5, 6, 7), PdfOutlineLogic.searchResults(titles, depths, "  CHAPTER "))
+        assertEquals(listOf(8), PdfOutlineLogic.searchResults(titles, depths, "append"))
+        assertEquals(emptyList<Int>(), PdfOutlineLogic.searchResults(titles, depths, "zzz"))
+        assertEquals(titles.indices.toList(), PdfOutlineLogic.searchResults(titles, depths, "   "))
+    }
+
+    @Test fun aBookmarkSaysWhereItIsWithoutRepeatingItsOwnTitle() {
+        assertEquals("Intro", PdfOutlineLogic.bookmarkDetail("", 4, "Intro"))
+        assertNull(PdfOutlineLogic.bookmarkDetail("", 4, null))
+        assertNull(PdfOutlineLogic.bookmarkDetail("   ", 4, "  "))
+        assertEquals("Page 5 | Intro", PdfOutlineLogic.bookmarkDetail("My note", 4, "Intro"))
+        assertEquals("Page 5", PdfOutlineLogic.bookmarkDetail("My note", 4, null))
+    }
+
+    @Test fun theContentsWindowIsATreeWithNoExplanationsAndThePdfMenuHasNoMoreStep() {
+        val dir = listOf(File("."), File("app")).first { File(it, "src/main/res").exists() }
+        val main = File(dir, "src/main/java/com/filemanager/app")
+        val dialog = File(main, "PdfNavigationDialog.kt").readText()
+        assertTrue(dialog.contains("PdfOutlineLogic.visibleIndices(depths, open)"))
+        assertTrue(dialog.contains("PdfOutlineLogic.initiallyOpen("))
+        assertTrue(dialog.contains("PdfOutlineLogic.searchResults("))
+        assertTrue(dialog.contains("notifyItemRangeInserted") && dialog.contains("notifyItemRangeRemoved"))
+        assertFalse("no instructions inside the list", dialog.contains("Press and hold") || dialog.contains("You can still add") || dialog.contains("Tap "))
+        assertFalse(dialog.contains("setTitle("))
+        val viewer = File(main, "PdfViewerActivity.kt").readText()
+        assertFalse("contents and bookmarks are in the menu itself", viewer.contains("\"More…\"") || viewer.contains("private fun showMore("))
+        for (row in listOf("Contents and bookmarks", "Print")) assertTrue(row, viewer.contains("\"$row\""))
+        for (row in listOf("Bookmark this page", "Remove bookmark", "Go to page…")) assertFalse("$row is not a menu row any more", viewer.contains("\"$row\""))
+        assertFalse("the page prompt is gone", File(main, "PdfContents.kt").readText().contains("fun askPage"))
+        assertTrue("a bookmark is added from the Bookmarks tab", dialog.contains("Bookmark page "))
+        assertFalse("no counts or hints under the rows", viewer.contains("None yet") || viewer.contains(" saved\""))
+    }
+
     @Test fun aPointNearTheTopOfAPageIsNearZeroAndNearTheBottomIsNearOne() {
         assertEquals(0f, PdfDestinationMath.downFraction(a4, 0, 10.0, 842.0), 0.0001f)
         assertEquals(0.5f, PdfDestinationMath.downFraction(a4, 0, 10.0, 421.0), 0.0001f)

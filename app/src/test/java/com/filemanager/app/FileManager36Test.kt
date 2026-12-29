@@ -28,7 +28,7 @@ class FileManager36Test {
         val gradle = File(appDir, "build.gradle.kts").readText()
         val code = Regex("versionCode = (\\d+)").find(gradle)!!.groupValues[1].toInt()
         assertTrue("3.6 was build 18; later builds only go up", code >= 18)
-        assertTrue(Regex("versionName = \"3\\.\\d+\"").containsMatchIn(gradle))
+        assertTrue(Regex("versionName = \"\\d+\\.\\d+\"").containsMatchIn(gradle))
         assertTrue(gradle.contains("applicationId = \"com.filemanager.app\""))
     }
 

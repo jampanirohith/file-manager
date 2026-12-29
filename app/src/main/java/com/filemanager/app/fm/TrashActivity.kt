@@ -1,6 +1,5 @@
 package com.filemanager.app.fm
 
-import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -57,7 +56,7 @@ class TrashActivity : AppCompatActivity() {
             addView(moreButton)
         }
         val note = TextView(this).apply {
-            text = "Deleted items stay here for 30 days, then they are removed for good."
+            text = "Items are removed after 30 days."
             textSize = 13.5f; setTextColor(p.secondary); setPadding(dp(20), dp(2), dp(20), dp(10))
         }
         adapter = Adapter()

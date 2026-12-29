@@ -14,7 +14,6 @@ import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
 import android.view.Gravity
-import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -96,11 +95,6 @@ class DocumentViewerActivity : AppCompatActivity() {
 
         content.addView(ViewerUi.loadingScreen(this, "Opening…"), ViewGroup.LayoutParams(-1, -1))
         Thread({ load() }, "uv-document-load").start()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        ApkInstaller.resumePending(this) { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
     }
 
     private fun openWithOther() =
@@ -369,12 +363,8 @@ class DocumentViewerActivity : AppCompatActivity() {
             setTextColor(ViewerUtils.SECONDARY)
             setTextIsSelectable(true)
         }, LinearLayout.LayoutParams(-1, -2))
-        if (ext == "apk") {
-            column.addView(ViewerUi.pillButton(this, "Install", primary = true) { ApkInstaller.openUri(this, uri, fileName) { msg -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } },
-                LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(28) })
-        }
-        column.addView(ViewerUi.pillButton(this, "Open with another app", primary = ext != "apk") { openWithOther() },
-            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(if (ext == "apk") 12 else 28) })
+        column.addView(ViewerUi.pillButton(this, "Open with another app", primary = true) { openWithOther() },
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(28) })
         if (zipBased) {
             column.addView(ViewerUi.pillButton(this, "Browse contents", primary = false) { browseContents() },
                 LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(12) })
@@ -392,8 +382,8 @@ class DocumentViewerActivity : AppCompatActivity() {
         "xls", "xlt" -> "Excel 97–2003 workbook" to "This older binary format can't be read here. Save it as XLSX or ODS and it will open as a full spreadsheet."
         "ppt", "pps" -> "PowerPoint 97–2003 presentation" to "This older binary format can't be read here. Save it as PPTX or ODP and it will open as slides."
         "epub" -> "EPUB book" to "Reading EPUB books isn't supported yet. You can browse the files inside it or open it in a reading app."
-        "apk" -> "Android package" to "An app package. Install opens Android's own installer; nothing is run from here."
-        "jar", "aar", "war" -> "Java archive" to "Shown as an archive only. Nothing inside is run."
+        "apk" -> "Android package" to "An Android app package."
+        "jar", "aar", "war" -> "Java archive" to "A Java archive."
         "rar", "tar", "gz", "tgz", "bz2", "xz", "zst" -> "Archive" to "This archive format isn't supported in this build. ZIP, 7z and CBZ archives can be browsed."
         "cbr", "cb7" -> "Comic archive" to "Only CBZ (ZIP-based) comics can be read here."
         else -> (ext.uppercase().ifBlank { "This file" } + " file") to "This viewer has no reader for this file type."

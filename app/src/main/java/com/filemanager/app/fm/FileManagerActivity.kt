@@ -95,7 +95,7 @@ class FileManagerActivity : AppCompatActivity() {
         override fun setupCommon() {
             FmDialogs.confirm(
                 this@FileManagerActivity, "Set up Common Storage",
-                "One shared folder that is copied between your own phones and stays available offline on each. It is kept in a hidden folder on this phone, needs access to all files, and syncs with devices you add.",
+                "One folder kept in sync on your own phones and available offline on each.",
                 "Turn on"
             ) { CommonSetup.turnOn(this@FileManagerActivity, services) { home.refresh() } }
         }
@@ -116,6 +116,9 @@ class FileManagerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A pinned file of this phone (an icon made before pins had their own entry, or the Quick access widget) is handed to the small step that
+        // opens it, before any screen is built: the person never sees File Manager come up first.
+        if (savedInstanceState == null && PinOpen.handOver(this, intent)) { finish(); return }
         ViewerUi.edgeToEdge(this)
         services = AppServices.get(this)
         val p = UvPalette.from(this)
@@ -138,7 +141,6 @@ class FileManagerActivity : AppCompatActivity() {
             override fun openSearch() { showBrowse(); browse.openStorages(); browse.startSearch() }
             override fun openSettings() { startActivity(Intent(this@FileManagerActivity, SettingsActivity::class.java)) }
             override fun openTrash() { startActivity(Intent(this@FileManagerActivity, TrashActivity::class.java)) }
-            override fun openPlaylists() { startActivity(Intent(this@FileManagerActivity, com.filemanager.app.playlist.PlaylistsActivity::class.java)) }
             override fun openAnalyzer() { startActivity(Intent(this@FileManagerActivity, com.filemanager.app.analyzer.StorageAnalyzerActivity::class.java)) }
             override fun requestAccess() { this@FileManagerActivity.requestAccess() }
             override fun addStorage() { AddStorageDialog.show(this@FileManagerActivity, services, extraActions) }
@@ -152,6 +154,7 @@ class FileManagerActivity : AppCompatActivity() {
             override fun openSettings() { startActivity(Intent(this@FileManagerActivity, SettingsActivity::class.java)) }
             override fun addStorage() { AddStorageDialog.show(this@FileManagerActivity, services, extraActions) }
             override fun unlockVault(then: () -> Unit) { vaultGate.open(then) }
+            override fun vaultLeft() { lockVaultUnlessBusy() }
         })
 
         browse.extraSelectionActions = { items, chainIds -> SelectionActions.build(this, services, items, { browse.clearSelection() }, chainIds, vaultGate) }
@@ -194,11 +197,13 @@ class FileManagerActivity : AppCompatActivity() {
         if (savedInstanceState != null) restore(savedInstanceState) else { selectTab(Tab.HOME) }
         // Started from a home screen icon or the Quick access widget: go straight to that file, folder or storage.
         if (savedInstanceState == null && PinActions.isPinIntent(intent)) root.post { openPinFrom(intent) }
+        if (savedInstanceState == null && intent.action == ACTION_SAVE_SHARED) root.post { openSharedFrom(intent) }
 
         // Tidy up on a worker, never on the launch path: expired recycle-bin items and old temporary copies.
         if (savedInstanceState == null) Executors.newSingleThreadExecutor(SafeThreads.factory("uv-fm-cleanup")).execute {
             services.allTrash().forEach { (_, store) -> runCatching { store.purgeExpired() } }
             runCatching { OpenCache.cleanup(applicationContext) }
+            runCatching { com.filemanager.app.ShareStaging.cleanup(java.io.File(cacheDir, com.filemanager.app.ShareStaging.DIR)) }
         }
         // First launch without any access: explain what the permission is for and let the user decide (never just a system prompt).
         if (savedInstanceState == null && !services.settings.accessExplained && AccessProbe.mode(this) != AccessMode.FULL) {
@@ -213,7 +218,19 @@ class FileManagerActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (PinOpen.handOver(this, intent)) return
         if (PinActions.isPinIntent(intent)) openPinFrom(intent)
+        if (intent.action == ACTION_SAVE_SHARED) openSharedFrom(intent)
+    }
+
+    /** "Save to File Manager": Browse opens in its choose-a-place mode with the shared files waiting to be put somewhere. */
+    private fun openSharedFrom(intent: Intent) {
+        val name = intent.getStringExtra(EXTRA_BATCH)
+        intent.action = Intent.ACTION_MAIN       // handled once: turning the screen must not offer the same files again
+        val batch = com.filemanager.app.ShareStaging.resolve(java.io.File(cacheDir, com.filemanager.app.ShareStaging.DIR), name)
+        if (batch == null) { Toast.makeText(this, "Those files are no longer available. Share them again.", Toast.LENGTH_LONG).show(); return }
+        showBrowse()
+        browse.receiveShared(batch)
     }
 
     private fun openPinFrom(intent: Intent) {
@@ -356,7 +373,14 @@ class FileManagerActivity : AppCompatActivity() {
         if (t == Tab.HOME) { navWanted = true; applyNav(); home.refresh() }
     }
 
-    private fun showHome() { browse.clearSelection(); selectTab(Tab.HOME) }
+    private fun showHome() { browse.clearSelection(); lockVaultUnlessBusy(); selectTab(Tab.HOME) }
+
+    /** The private vault locks as soon as the person leaves it, so every visit starts with the fingerprint or screen lock. */
+    private fun lockVaultUnlessBusy() {
+        if (!services.vault.isUnlocked || browse.holdsVaultItems()) return
+        services.vault.lock(); vaultGate.applySecureFlag()
+        if (tab == Tab.HOME) home.rerenderCards()
+    }
     private fun showBrowse() { selectTab(Tab.BROWSE) }
 
     // ---- Access ----------------------------------------------------------------------------------------
@@ -483,5 +507,12 @@ class FileManagerActivity : AppCompatActivity() {
         selectTab(if (t == Tab.BROWSE && browse.hasPlace()) Tab.BROWSE else Tab.HOME)
     }
 
-    private companion object { const val KEY_TAB = "fm.tab"; const val RAIL_MIN_DP = 720; const val RAIL_SHORT_MIN_DP = 540 }
+    companion object {
+        /** Sent by "Save to File Manager" (see [com.filemanager.app.ShareSaveActivity]): the shared files wait in a batch folder and the person chooses where they go. */
+        const val ACTION_SAVE_SHARED = "com.filemanager.app.action.SAVE_SHARED"
+        const val EXTRA_BATCH = "com.filemanager.app.extra.SHARE_BATCH"
+        private const val KEY_TAB = "fm.tab"
+        private const val RAIL_MIN_DP = 720
+        private const val RAIL_SHORT_MIN_DP = 540
+    }
 }

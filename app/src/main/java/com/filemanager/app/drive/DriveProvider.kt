@@ -68,6 +68,26 @@ class DriveProvider(
     private val listings = ConcurrentHashMap<String, Cached>()
     private val meta = ConcurrentHashMap<String, DriveFile>()
 
+    /**
+     * Drive's own id of the top folder. "root" is only another name for it: Drive answers to both, but reports the real id as the parent of every
+     * top-level file and as the id of the folder itself. Without knowing it, the top of My Drive showed up as a second "My Drive" in the path
+     * and Back stopped there once more on its way out. Null until it has been learned (one request, kept); unknown while Drive cannot be reached.
+     */
+    @Volatile private var topId: String? = null
+    @Volatile private var topAsked = false
+
+    private fun isRoot(id: String?) = id == null || id == ROOT || id == topId
+
+    /** The id a listing is kept under: the real id of the top folder and "root" are one place. */
+    private fun key(id: String) = if (isRoot(id)) ROOT else id
+
+    private fun learnTop() {
+        if (topAsked) return
+        val real = try { api.get(ROOT).id } catch (_: StorageException) { return }
+        topAsked = true
+        if (real.isNotEmpty() && real != ROOT) topId = real
+    }
+
     private fun caps(f: DriveFile): Capabilities {
         var c = Capabilities.of(Capability.READ, Capability.SEARCH)
         if (!f.isGoogleDoc && !f.isFolder) c += Capability.STREAM
@@ -82,7 +102,7 @@ class DriveProvider(
         val name = DriveExport.displayName(f.name, f.mimeType)
         val pinned = !f.isFolder && pins?.file(account, f.id) != null
         return StorageItem(
-            storageId = id, itemId = f.id, parentId = parent ?: f.parents.firstOrNull(), name = name, isDirectory = f.isFolder,
+            storageId = id, itemId = f.id, parentId = (parent ?: f.parents.firstOrNull())?.let { key(it) }, name = name, isDirectory = f.isFolder,
             size = if (f.isFolder || f.isGoogleDoc) -1L else f.size, modifiedAt = f.modifiedAt,
             mime = if (f.isFolder) null else DriveExport.targetFor(f.mimeType)?.mime ?: f.mimeType.takeUnless { it == "application/octet-stream" } ?: FileClassifier.mimeForName(name),
             isHidden = false, capabilities = caps(f), relativePath = null, revision = f.md5 ?: f.modifiedAt.toString(),
@@ -90,26 +110,27 @@ class DriveProvider(
         )
     }
 
-    private fun rootItem() = StorageItem(id, ROOT, null, "My Drive", true, capabilities = Capabilities.FULL - Capability.DELETE - Capability.RENAME - Capability.MOVE,
+    private fun rootItem() = StorageItem(id, ROOT, null, ROOT_NAME, true, capabilities = Capabilities.FULL - Capability.DELETE - Capability.RENAME - Capability.MOVE,
         offlineState = OfflineState.REMOTE_ONLY, sourceLabel = label, isVirtual = true)
 
     override fun getItem(itemId: String): StorageItem? {
-        if (itemId == ROOT) return rootItem()
+        if (isRoot(itemId)) return rootItem()
         return try { item(fetch(itemId), null) } catch (e: StorageException) { if (e.kind == StorageException.Kind.NOT_FOUND) null else throw e }
     }
 
     private fun fetch(itemId: String): DriveFile = meta[itemId] ?: api.get(itemId).also { meta[itemId] = it }
 
     override fun listChildren(parentId: String): List<StorageItem> {
-        val cached = listings[parentId]
-        if (cached != null && clock() - cached.at < cacheTtlMs) return cached.files.map { item(it, parentId) }
+        val parent = key(parentId)
+        val cached = listings[parent]
+        if (cached != null && clock() - cached.at < cacheTtlMs) return cached.files.map { item(it, parent) }
         return try {
-            val files = api.listAll(parentId)
-            listings[parentId] = Cached(clock(), files)
-            files.map { item(it, parentId) }
+            val files = api.listAll(parent)
+            listings[parent] = Cached(clock(), files)
+            files.map { item(it, parent) }
         } catch (e: StorageException) {
             // No connection: show the last listing rather than an error, if there is one.
-            if (e.kind == StorageException.Kind.OFFLINE && cached != null) cached.files.map { item(it, parentId) } else throw e
+            if (e.kind == StorageException.Kind.OFFLINE && cached != null) cached.files.map { item(it, parent) } else throw e
         }
     }
 
@@ -189,7 +210,7 @@ class DriveProvider(
                 out.close()
                 try {
                     val uploaded = api.upload(parentId, name, mime ?: FileClassifier.mimeForName(name), temp, modifiedAt)
-                    listings.remove(parentId)
+                    listings.remove(key(parentId))
                     return item(uploaded, parentId)
                 } finally { temp.delete() }
             }
@@ -198,12 +219,12 @@ class DriveProvider(
     }
 
     override fun createDirectory(parentId: String, name: String): StorageItem =
-        item(api.createFolder(parentId, name), parentId).also { listings.remove(parentId) }
+        item(api.createFolder(parentId, name), parentId).also { listings.remove(key(parentId)) }
 
     override fun rename(itemId: String, newName: String): StorageItem {
         val f = fetch(itemId)
         val updated = api.rename(itemId, newName)
-        f.parents.forEach { listings.remove(it) }
+        f.parents.forEach { listings.remove(key(it)) }
         return item(updated, null)
     }
 
@@ -211,14 +232,14 @@ class DriveProvider(
         val f = fetch(itemId)
         api.trash(itemId)
         meta.remove(itemId); pins?.remove(account, itemId)
-        f.parents.forEach { listings.remove(it) }
+        f.parents.forEach { listings.remove(key(it)) }
     }
 
     override fun move(itemId: String, newParentId: String): StorageItem {
         val f = fetch(itemId)
         val from = f.parents.firstOrNull() ?: throw StorageException(StorageException.Kind.UNSUPPORTED, "This item can't be moved")
         val updated = api.move(itemId, from, newParentId)
-        listings.remove(from); listings.remove(newParentId)
+        listings.remove(key(from)); listings.remove(key(newParentId))
         return item(updated, newParentId)
     }
 
@@ -234,10 +255,14 @@ class DriveProvider(
 
     override fun pathChain(itemId: String): List<StorageItem> {
         val chain = ArrayList<StorageItem>()
+        if (!isRoot(itemId)) learnTop()
         var cur: String? = itemId
         var guard = 0
-        while (cur != null && cur != ROOT && guard++ < 64) {
+        while (cur != null && !isRoot(cur) && guard++ < 64) {
             val f = try { fetch(cur) } catch (e: StorageException) { break }
+            // The top folder under its real id is the root item added below, not one more folder of the path. When Drive could not be asked for
+            // that id (no connection), it is the one folder without a parent that Drive calls "My Drive".
+            if (f.isFolder && f.parents.isEmpty() && (f.id == topId || (topId == null && f.name == ROOT_NAME))) break
             chain += item(f, null)
             cur = f.parents.firstOrNull()
         }
@@ -250,6 +275,19 @@ class DriveProvider(
 
     companion object {
         const val ROOT = "root"
+        /** What Drive calls the top folder. */
+        const val ROOT_NAME = "My Drive"
+
+        /**
+         * A path saved by an earlier version, where the real top folder follows the root item under the same name ("My Drive > My Drive > Docs"),
+         * without the repeated first step. Any other path is returned as it is.
+         */
+        fun cleanChain(chain: List<StorageItem>): List<StorageItem> {
+            if (chain.size >= 2 && chain[0].itemId == ROOT && chain[1].itemId != ROOT && chain[1].isDirectory && chain[1].name == chain[0].name) {
+                return listOf(chain[0]) + chain.drop(2)
+            }
+            return chain
+        }
         const val PREFIX = "drive:"
         fun idFor(account: String) = PREFIX + account.lowercase()
     }

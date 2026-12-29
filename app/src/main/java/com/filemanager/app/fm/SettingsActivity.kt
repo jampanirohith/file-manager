@@ -1,7 +1,6 @@
 package com.filemanager.app.fm
 
 import android.content.res.ColorStateList
-import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -110,6 +109,19 @@ class SettingsActivity : AppCompatActivity() {
                     build()
                 }
             }
+            choiceRow("Display size", s.displaySize.label) {
+                ViewerUi.showChoiceDialog(
+                    this@SettingsActivity, "Display size",
+                    com.filemanager.app.storage.DisplaySize.values().map { ViewerUi.ChoiceOption(it.label, detail = it.detail) },
+                    s.displaySize.ordinal
+                ) { i ->
+                    val choice = com.filemanager.app.storage.DisplaySize.values()[i]
+                    s.displaySize = choice
+                    // Every open screen is recreated at the new size, this one included.
+                    com.filemanager.app.FontScale.choose(choice)
+                    build()
+                }
+            }
         }
         section("Files") {
             switchRow("Show hidden files", null, s.showHidden) { s.showHidden = it }
@@ -139,7 +151,6 @@ class SettingsActivity : AppCompatActivity() {
             switchRow("Search in all locations", null, s.searchAllLocations) { s.searchAllLocations = it }
         }
         section("Storage") {
-            choiceRow("Storage analyzer", "Space by type, folder and app") { startActivity(Intent(this@SettingsActivity, com.filemanager.app.analyzer.StorageAnalyzerActivity::class.java)) }
             val detail = choiceRowView("Clear temporary files", "Calculating…") {
                 io.execute {
                     OpenCache.clear(applicationContext)
@@ -182,9 +193,7 @@ class SettingsActivity : AppCompatActivity() {
         offlineSection()
         permissionsSection()
         section("About") {
-            val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty()
-            choiceRow("File Manager", "Version $version") { }
-            choiceRow("Diagnostics", "Copy or share the details") { FmDialogs.report(this@SettingsActivity, "Diagnostics", DiagReport.build(this@SettingsActivity, services)) }
+            choiceRow("Diagnostics", null) { FmDialogs.report(this@SettingsActivity, "Diagnostics", DiagReport.build(this@SettingsActivity, services)) }
             choiceRow("Open-source licences", null) {
                 val text = try { resources.openRawResource(R.raw.notices).bufferedReader().use { it.readText() } } catch (_: Exception) { "The licence text could not be read." }
                 FmDialogs.report(this@SettingsActivity, "Open-source licences", text)
@@ -327,7 +336,7 @@ class SettingsActivity : AppCompatActivity() {
         val s = services.settings
         section("Private vault") {
             if (!vault.exists()) {
-                choiceRow("Set up the private vault", "Opens with your fingerprint or screen lock") { vaultGate.open { build() } }
+                choiceRow("Set up the private vault", null) { vaultGate.open { build() } }
             } else {
                 if (vault.isUnlocked) {
                     choiceRow("Lock now", "Unlocked") { vault.lock(); vaultGate.applySecureFlag(); build() }

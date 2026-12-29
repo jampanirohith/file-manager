@@ -21,9 +21,11 @@ class TreemapView(context: Context) : View(context) {
     var onLongPress: (TreemapTile) -> Unit = {}
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val name = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); textSize = sp(12.5f); typeface = UvFont.medium; setShadowLayer(sp(2f), 0f, 0f, 0x99000000.toInt()) }
-    private val size = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6FFFFFF.toInt(); textSize = sp(11f); typeface = UvFont.regular; setShadowLayer(sp(2f), 0f, 0f, 0x99000000.toInt()) }
+    private val name = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = sp(12.5f); typeface = UvFont.medium }
+    private val size = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = sp(11f); typeface = UvFont.regular }
     private val pressedOverlay = Paint().apply { color = 0x33FFFFFF }
+    /** Used to cut a long name to the width of its tile; kept so drawing does not make a new one for every tile every time. */
+    private val ellipsisPaint = android.text.TextPaint()
     private val rect = RectF()
     private var tiles: List<TreemapTile> = emptyList()
     private var rects: List<Treemap.Rect> = emptyList()
@@ -80,7 +82,11 @@ class TreemapView(context: Context) : View(context) {
             val pad = ViewerUtils.dp(context, 6).toFloat()
             val room = rect.width() - pad * 2
             if (room < ViewerUtils.dp(context, 44) || rect.height() < ViewerUtils.dp(context, 34)) continue
-            val label = TextUtils.ellipsize(tiles[i].node.name, android.text.TextPaint(name), room, TextUtils.TruncateAt.END).toString()
+            // White text on the dark and mid tiles, dark text on the light ones (yellow, orange), so every label reads.
+            val light = androidx.core.graphics.ColorUtils.calculateLuminance(tiles[i].color) > 0.3
+            name.color = if (light) 0xE6000000.toInt() else 0xFFFFFFFF.toInt()
+            size.color = if (light) 0xB3000000.toInt() else 0xE6FFFFFF.toInt()
+            val label = TextUtils.ellipsize(tiles[i].node.name, ellipsisPaint.also { it.set(name) }, room, TextUtils.TruncateAt.END).toString()
             canvas.drawText(label, rect.left + pad, rect.top + pad + name.textSize, name)
             if (rect.height() > ViewerUtils.dp(context, 50)) canvas.drawText(PathUtil.formatSize(tiles[i].node.size), rect.left + pad, rect.top + pad + name.textSize + size.textSize + ViewerUtils.dp(context, 3), size)
         }

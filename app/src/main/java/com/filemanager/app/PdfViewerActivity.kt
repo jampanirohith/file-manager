@@ -183,7 +183,7 @@ class PdfViewerActivity : AppCompatActivity() {
             ViewerUi.ProblemAction("Open with another app") { ViewerUtils.openWithAnotherApp(this, fileUri, "application/pdf") }
         )
         stage.addView(
-            ViewerUi.problemScreen(this, "Password-protected", "This PDF needs a password. It is only used to read the file on this device and is not kept.", actions),
+            ViewerUi.problemScreen(this, "Password-protected", "Enter the password to open this PDF.", actions),
             stateParams()
         )
         setChromeVisible(true)
@@ -334,37 +334,16 @@ class PdfViewerActivity : AppCompatActivity() {
 
     // ---- top-bar menu -----------------------------------------------------------------------------------------
 
-    /** Print is the only PDF-specific action; everything else (share, open with, save, information) is common to every viewer. */
+    /** The rows that belong to a PDF. Share, save, open with and information are common to every viewer and come first. */
     private fun viewMenu(): List<MenuAction> {
-        if (session == null) return emptyList()
+        if (docView == null || session == null) return emptyList()
+        // Contents and bookmarks are one window (a bookmark is added from its Bookmarks tab); no separate "go to page" or "bookmark" rows.
         return listOf(
-            MenuAction("more", "More…", R.drawable.ic_more) { showMore() },
+            MenuAction("contents", "Contents and bookmarks", R.drawable.ic_list) { openNavigation() },
             MenuAction("print", "Print", R.drawable.ic_print) {
                 // A protected file is printed from its unlocked copy: the print framework can't ask for the password.
                 PdfContents.print(this, unlockedCopy?.let { Uri.fromFile(it) } ?: fileUri, fileName)
             }
-        )
-    }
-
-    // ---- More: contents, bookmarks, go to page --------------------------------------------------------------
-
-    private fun showMore() {
-        val view = docView ?: return
-        val page = view.currentPage()
-        val here = PdfBookmarks.onPage(bookmarks, page)
-        ViewerUi.showOptionsDialog(
-            this, "More",
-            listOf(
-                ViewerUi.OptionRow("Contents", null, R.drawable.ic_list) { openNavigation(startOnBookmarks = false) },
-                ViewerUi.OptionRow(
-                    if (here.isEmpty()) "Bookmark this page" else "Remove bookmark",
-                    "Page ${page + 1}", R.drawable.ic_bookmark
-                ) { if (here.isEmpty()) bookmarkHere() else removeBookmarksOn(page) },
-                ViewerUi.OptionRow("Bookmarks", if (bookmarks.isEmpty()) "None yet" else "${bookmarks.size} saved", R.drawable.ic_bookmark) { openNavigation(startOnBookmarks = true) },
-                ViewerUi.OptionRow("Go to page…", null, R.drawable.ic_goto) {
-                    PdfContents.askPage(this, page, session?.pageCount ?: 0) { target -> jumpTo(target, 0f) }
-                }
-            )
         )
     }
 
@@ -379,15 +358,13 @@ class PdfViewerActivity : AppCompatActivity() {
         showBackChip()
     }
 
-    private var outlineProblem: String? = null
-
     /** Opens the contents window. The chapter list is read on first use (in the background) and kept for the rest of the visit. */
-    private fun openNavigation(startOnBookmarks: Boolean) {
+    private fun openNavigation() {
         val view = docView ?: return
         val loaded = details
         if (loaded != null || detailsLoading) {
             if (loaded == null) { Toast.makeText(this, "Reading the contents…", Toast.LENGTH_SHORT).show(); return }
-            showNavigation(view, loaded, startOnBookmarks)
+            showNavigation(view, loaded)
             return
         }
         detailsLoading = true
@@ -398,23 +375,23 @@ class PdfViewerActivity : AppCompatActivity() {
                 detailsLoading = false
                 if (destroyed || isFinishing) return@post
                 if (result != null) details = result
-                showNavigation(view, result, startOnBookmarks)
+                showNavigation(view, result)
             }
         }, "uv-pdf-contents").start()
     }
 
-    private fun showNavigation(view: PdfDocView, result: PdfOutlineResult?, startOnBookmarks: Boolean) {
+    private fun showNavigation(view: PdfDocView, result: PdfOutlineResult?) {
         val entries = (result as? PdfOutlineResult.Ready)?.entries
         val problem = (result as? PdfOutlineResult.Unavailable)?.reason
             ?: if (result == null) "The contents of this file could not be read." else null
         PdfNavigationDialog(
-            this, session?.pageCount ?: 0, view.currentPage(), entries ?: emptyList(), problem, bookmarks,
+            this, view.currentPage(), entries ?: emptyList(), problem, bookmarks,
             object : PdfNavigationDialog.Callbacks {
                 override fun goTo(page: Int, yFraction: Float) = jumpTo(page, yFraction)
                 override fun bookmarksChanged(list: List<PdfBookmark>) { bookmarks = list; ViewerStateStore.savePdfBookmarks(this@PdfViewerActivity, fileUri, list) }
                 override fun addBookmarkHere(): List<PdfBookmark> { bookmarkHere(); return bookmarks }
             }
-        ).show(startOnBookmarks)
+        ).show()
     }
 
     private fun bookmarkHere() {
@@ -426,12 +403,6 @@ class PdfViewerActivity : AppCompatActivity() {
         bookmarks = PdfBookmarks.add(bookmarks, PdfBookmark(page, y, "", System.currentTimeMillis()))
         ViewerStateStore.savePdfBookmarks(this, fileUri, bookmarks)
         Toast.makeText(this, "Bookmarked page ${page + 1}", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun removeBookmarksOn(page: Int) {
-        bookmarks = bookmarks.filter { it.page != page }
-        ViewerStateStore.savePdfBookmarks(this, fileUri, bookmarks)
-        Toast.makeText(this, "Bookmark removed", Toast.LENGTH_SHORT).show()
     }
 
     // ---- chrome -----------------------------------------------------------------------------------------------------

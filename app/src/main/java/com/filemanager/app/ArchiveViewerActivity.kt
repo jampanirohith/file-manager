@@ -25,7 +25,6 @@ import androidx.appcompat.widget.Toolbar
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
-import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import com.filemanager.app.io.AndroidSources
 import com.filemanager.app.io.RandomAccess
@@ -494,7 +493,7 @@ abstract class ArchiveViewerActivity : AppCompatActivity() {
             setPadding(dp(24), dp(12), dp(24), dp(4))
             addView(android.widget.ProgressBar(this@ArchiveViewerActivity).apply { isIndeterminate = true }, LinearLayout.LayoutParams(dp(36), dp(36)))
             addView(TextView(this@ArchiveViewerActivity).apply {
-                text = "Preparing “$name”…\nFiles inside a large solid archive can take a while."
+                text = "Preparing “$name”…"
                 textSize = 14f
                 setTextColor(ViewerUtils.FOREGROUND)
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(16) })

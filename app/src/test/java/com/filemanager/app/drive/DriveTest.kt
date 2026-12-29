@@ -97,6 +97,66 @@ class DriveTest {
         assertEquals("My Drive", provider.pathChain(sub.id).first().name)
     }
 
+    // ---- The top folder has two names ---------------------------------------------------------------------
+
+    @Test fun theTopOfMyDriveIsOneStepWhenDriveNamesItWithItsOwnId() {
+        fake.realRoot = "0AReal"
+        val docs = fake.folder("Docs"); val sub = fake.folder("2026", docs.id); fake.add("a.txt")
+        assertEquals(listOf("root", docs.id, sub.id), provider.pathChain(sub.id).map { it.itemId })
+        assertEquals(listOf("My Drive", "Docs", "2026"), provider.pathChain(sub.id).map { it.name })
+        assertEquals(listOf("root", docs.id), provider.pathChain(docs.id).map { it.itemId })
+        // Whichever name is asked for, the top is a path of one step.
+        assertEquals(listOf("root"), provider.pathChain("0AReal").map { it.itemId })
+        assertEquals(listOf("root"), provider.pathChain("root").map { it.itemId })
+    }
+
+    @Test fun backFromAFirstLevelFolderLeavesMyDriveInOneStep() {
+        fake.realRoot = "0AReal"
+        val docs = fake.folder("Docs")
+        val chain = provider.pathChain(docs.id)
+        assertEquals(2, chain.size)
+        // What Back opens from Docs is the top of My Drive, and the top is a single step, so one more Back leaves the storage.
+        assertEquals("root", chain[chain.size - 2].itemId)
+        assertEquals(1, provider.pathChain(chain[chain.size - 2].itemId).size)
+    }
+
+    @Test fun theTopFolderListsTheSameUnderEitherNameAndIsKeptOnce() {
+        fake.realRoot = "0AReal"
+        fake.add("a.txt"); val docs = fake.folder("Docs")
+        provider.pathChain(docs.id)   // learns the real id
+        assertEquals(listOf("Docs", "a.txt"), provider.listChildren("0AReal").map { it.name })
+        val before = fake.requests.size
+        assertEquals(listOf("Docs", "a.txt"), provider.listChildren("root").map { it.name })
+        assertEquals("one listing, kept under one name", before, fake.requests.size)
+        assertEquals("root", provider.getItem("0AReal")!!.itemId)
+        assertTrue(provider.listChildren("root").all { it.parentId == "root" })
+    }
+
+    @Test fun deletingATopLevelFileRefreshesTheTopListingEvenThoughDriveCallsItsParentByTheRealId() {
+        fake.realRoot = "0AReal"
+        val gone = fake.add("gone.txt"); fake.add("stay.txt")
+        provider.pathChain(gone.id)
+        assertEquals(2, provider.listChildren("root").size)
+        provider.delete(gone.id)
+        assertEquals(listOf("stay.txt"), provider.listChildren("root").map { it.name })
+    }
+
+    @Test fun withoutAnAnswerFromDriveTheTopFolderIsStillRecognisedByItsName() {
+        fake.realRoot = "0AReal"
+        val docs = fake.folder("Docs")
+        repeat(4) { fake.failNext.add(503) }   // the question about the top folder is not answered
+        assertEquals(listOf("root", docs.id), provider.pathChain(docs.id).map { it.itemId })
+    }
+
+    @Test fun aPathSavedByAnEarlierVersionLosesItsRepeatedTopFolder() {
+        fun f(id: String, name: String) = com.filemanager.app.storage.StorageItem(provider.id, id, null, name, true)
+        val old = listOf(f("root", "My Drive"), f("0AReal", "My Drive"), f("d1", "Docs"))
+        assertEquals(listOf("root", "d1"), DriveProvider.cleanChain(old).map { it.itemId })
+        val fine = listOf(f("root", "My Drive"), f("d1", "Docs"))
+        assertEquals(listOf("root", "d1"), DriveProvider.cleanChain(fine).map { it.itemId })
+        assertEquals(listOf("root"), DriveProvider.cleanChain(listOf(f("root", "My Drive"))).map { it.itemId })
+    }
+
     // ---- Reading ------------------------------------------------------------------------------------------
 
     @Test fun downloadsWholeFilesAndExactRanges() {

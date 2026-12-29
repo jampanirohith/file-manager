@@ -313,9 +313,32 @@ class CbzViewerActivity : AppCompatActivity() {
         else Toast.makeText(this, if (rtl) "Right-to-left (applies in single page mode)" else "Left-to-right", Toast.LENGTH_SHORT).show()
     }
 
+    /** Asks for a page number and goes there (the comic reader has no contents to choose a page from). */
     private fun askPage() {
         if (pages.isEmpty()) return
-        PdfContents.askPage(this, currentPage, pages.size) { goTo(it, smooth = false) }
+        val total = pages.size
+        val input = android.widget.EditText(this).apply {
+            hint = "Page (1–$total)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            setText((currentPage + 1).toString())
+            selectAll()
+            setTextColor(ViewerUtils.FOREGROUND)
+            setHintTextColor(ViewerUtils.TERTIARY)
+        }
+        val frame = FrameLayout(this).apply {
+            setPadding(ViewerUtils.dp(this@CbzViewerActivity, 24), ViewerUtils.dp(this@CbzViewerActivity, 8), ViewerUtils.dp(this@CbzViewerActivity, 24), 0)
+            addView(input, ViewGroup.LayoutParams(-1, -2))
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Go to page")
+            .setView(frame)
+            .setPositiveButton("Go") { _, _ ->
+                val n = input.text.toString().trim().toIntOrNull() ?: return@setPositiveButton
+                goTo(n.coerceIn(1, total) - 1, smooth = false)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // ---- paging -------------------------------------------------------------------------------------------

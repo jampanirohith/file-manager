@@ -82,6 +82,71 @@ object PdfOutlineLogic {
         return best
     }
 
+    /** True when the entry after [i] sits deeper than it: [i] is a chapter that holds sections. */
+    fun hasChildren(depths: List<Int>, i: Int): Boolean = i in depths.indices && i + 1 < depths.size && depths[i + 1] > depths[i]
+
+    /** The chapters that hold [i], nearest first (its chapter, that chapter's chapter, ...). Empty for a top-level entry. */
+    fun ancestorsOf(depths: List<Int>, i: Int): List<Int> {
+        var level = depths.getOrNull(i) ?: return emptyList()
+        val out = ArrayList<Int>()
+        for (j in i - 1 downTo 0) if (depths[j] < level) { out += j; level = depths[j] }
+        return out
+    }
+
+    /**
+     * The chapters that start open: the ones the current entry sits in, so the list opens on the current section with its chapter
+     * showing. A book wrapped in one top-level entry would otherwise open as a single closed row, so that entry opens too.
+     */
+    fun initiallyOpen(depths: List<Int>, current: Int): Set<Int> {
+        val open = ancestorsOf(depths, current).toMutableSet()
+        while (true) {
+            val shown = visibleIndices(depths, open)
+            if (shown.size != 1 || !hasChildren(depths, shown[0]) || shown[0] in open) break
+            open += shown[0]
+        }
+        return open
+    }
+
+    /** Every entry that holds sections (what "Expand all" opens). */
+    fun withChildren(depths: List<Int>): Set<Int> = depths.indices.filter { hasChildren(depths, it) }.toSet()
+
+    /**
+     * The entries that show when only the chapters in [open] are open: an entry shows when every chapter above it is open. Closing a
+     * chapter hides all it holds, and opening it again brings back each section as it was left. One pass; the order stays the document's.
+     */
+    fun visibleIndices(depths: List<Int>, open: Set<Int>): List<Int> {
+        val out = ArrayList<Int>(depths.size)
+        var hiding = false
+        var hideBelow = 0
+        for (i in depths.indices) {
+            if (hiding) { if (depths[i] > hideBelow) continue else hiding = false }
+            out += i
+            if (hasChildren(depths, i) && i !in open) { hiding = true; hideBelow = depths[i] }
+        }
+        return out
+    }
+
+    /** What a search shows: every match and the chapters above it, so a match keeps its place in the book. Document order. */
+    fun searchResults(titles: List<String>, depths: List<Int>, query: String): List<Int> {
+        val q = query.trim()
+        if (q.isEmpty()) return titles.indices.toList()
+        val keep = java.util.TreeSet<Int>()
+        for (i in matching(titles, q)) {
+            keep += i
+            keep += ancestorsOf(depths, i)
+        }
+        return keep.toList()
+    }
+
+    /**
+     * The second line under a bookmark: where it is. An unnamed bookmark is already titled "Page N", so it only names its chapter;
+     * a named one says its page and chapter. Null when there is nothing to add.
+     */
+    fun bookmarkDetail(label: String, page: Int, chapter: String?): String? {
+        val where = chapter?.trim()?.takeIf { it.isNotEmpty() }
+        return if (label.isBlank()) where else "Page ${page + 1}" + (where?.let { " | $it" } ?: "")
+    }
+
     /** Indices of the titles that contain [query], ignoring case and surrounding spaces; every index for a blank query. */
     fun matching(titles: List<String>, query: String): List<Int> {
         val q = query.trim()

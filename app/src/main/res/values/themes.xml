@@ -41,6 +41,9 @@
         <item name="fontFamily">@font/uv_sans</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowNoTitle">true</item>
+        <!-- A punch-hole camera: draw into the cutout in landscape too (Android 9 to 14 would otherwise leave a black strip beside it;
+             Android 15+ always does). Every screen pads for the cutout inset itself (ViewerUi.padForSystemBars). -->
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
         <item name="android:windowBackground">@color/uv_background</item>
         <item name="android:colorBackground">@color/uv_background</item>
         <!-- Bars are transparent: screens draw edge to edge and pad for the insets themselves. -->

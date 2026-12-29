@@ -31,12 +31,34 @@ enum class ThemeChoice(val label: String, val detail: String) {
     }
 }
 
+/**
+ * How big everything in the app is drawn: the whole screen is scaled together (text, icons, rows), like Android's own "Display size".
+ * Medium is the default: a touch smaller than the size the phone asks for, so more fits on the screen without anything looking tiny. Small
+ * was the default of 3.9 and turned out to be too small; Phone size is exactly what the phone sets.
+ */
+enum class DisplaySize(val label: String, val detail: String, val scale: Float) {
+    COMPACT("Small", "More on the screen", 0.9f),
+    MEDIUM("Medium", "Recommended", 0.95f),
+    STANDARD("Phone size", "The size your phone sets", 1.0f),
+    LARGE("Large", "A little bigger", 1.1f);
+
+    companion object {
+        const val KEY = "fm.display_size"
+        val DEFAULT = MEDIUM
+        /** A stored value (or nothing, or something corrupt) as a choice. Unknown values give the default, Medium. */
+        fun parse(stored: String?): DisplaySize = values().firstOrNull { it.name == stored } ?: DEFAULT
+    }
+}
+
 /** What the file manager remembers between launches. Every value has a safe default and survives a corrupt stored value. */
 class FmSettings(private val store: KeyValueStore) {
 
+    // Asked for by every row of the list while it is laid out and bound (getItemViewType), so it is read from the file once and kept: it only
+    // changes through this property.
+    @Volatile private var viewModeNow: ViewMode? = null
     var viewMode: ViewMode
-        get() = ViewMode.values().firstOrNull { it.name == store.getString(KEY_VIEW, null) } ?: ViewMode.LIST
-        set(v) = store.putString(KEY_VIEW, v.name)
+        get() = viewModeNow ?: (ViewMode.entries.firstOrNull { it.name == store.getString(KEY_VIEW, null) } ?: ViewMode.LIST).also { viewModeNow = it }
+        set(v) { viewModeNow = v; store.putString(KEY_VIEW, v.name) }
 
     var sort: SortSpec
         get() = SortSpec.decode(store.getString(KEY_SORT, null))
@@ -50,6 +72,11 @@ class FmSettings(private val store: KeyValueStore) {
     var themeChoice: ThemeChoice
         get() = ThemeChoice.parse(store.getString(ThemeChoice.KEY, null))
         set(v) = store.putString(ThemeChoice.KEY, v.name)
+
+    /** How big the whole app is drawn (see [DisplaySize]). Read at once when a screen opens, from the same file, so it is known before the services start. */
+    var displaySize: DisplaySize
+        get() = DisplaySize.parse(store.getString(DisplaySize.KEY, null))
+        set(v) = store.putString(DisplaySize.KEY, v.name)
 
     /** How soon the private vault locks itself after File Manager is left. */
     var vaultLockAfter: com.filemanager.app.vault.LockAfter

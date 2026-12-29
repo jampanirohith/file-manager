@@ -43,8 +43,6 @@
     <!-- Lets the Apps tab show how much space each app, its data and its cache take. This is a special access: the person switches it on in
          Android's own "Usage access" page, and File Manager asks for nothing else from it (no usage history is read). -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
-    <!-- Lets "Uninstall" on the Apps tab start Android's own uninstall confirmation. Nothing is removed without that screen. -->
-    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
     <!-- The private vault opens with the phone's own fingerprint or screen lock. Android shows its own prompt; File Manager never sees the
          fingerprint or the PIN. A normal permission, nothing to allow. -->
@@ -100,12 +98,19 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/quick_access_widget_info" />
         </receiver>
         <service android:name=".fm.QuickAccessService" android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS" />
-        <activity android:name=".fm.SettingsActivity" android:exported="false" />
-        <activity android:name=".fm.TrashActivity" android:exported="false" />
-        <activity android:name=".analyzer.StorageAnalyzerActivity" android:exported="false" />
-        <activity android:name=".playlist.PlaylistsActivity" android:exported="false" />
+        <!-- A pinned file of this phone opens straight in its viewer through this step: no window of its own, no File Manager screen first. -->
+        <activity android:name=".fm.PinOpenActivity" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:theme="@style/Theme.FileManager.Launch" />
+        <activity android:name=".fm.SettingsActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+        <activity android:name=".fm.TrashActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+        <activity android:name=".analyzer.StorageAnalyzerActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+        <activity android:name=".playlist.PlaylistsActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
         <!-- Add a device: show or scan a pairing code. -->
-        <activity android:name=".fm.PairActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".fm.PairActivity" android:exported="false" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
         <!-- No screen: opens Google's account and consent screen for Drive and returns. -->
         <activity android:name=".fm.DriveSignInActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@style/Theme.FileManager.Launch" />
 
@@ -121,7 +126,7 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <!-- Open with / Share: no launcher entry, it forwards each file to its viewer and finishes. -->
+        <!-- Open with: no launcher entry, it forwards each file to its viewer and finishes. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -141,7 +146,34 @@
                 <data android:scheme="content" />
                 <data android:scheme="file" />
             </intent-filter>
-            <!-- Share: one file, several files, or plain text / a link. -->
+        </activity>
+
+        <!-- Share, first entry: "View in File Manager" opens what was shared in its viewer (the same router as Open with). -->
+        <activity-alias
+            android:name=".ShareViewAlias"
+            android:targetActivity=".MainActivity"
+            android:label="@string/share_view_label"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Share, second entry: "Save to File Manager" copies what was shared into a place the person chooses. -->
+        <activity
+            android:name=".ShareSaveActivity"
+            android:exported="true"
+            android:label="@string/share_save_label"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density"
+            android:theme="@style/Theme.FileManager.Launch">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -154,6 +186,7 @@
             </intent-filter>
         </activity>
 
+        <!-- Every viewer handles a turn, a split screen or a resize itself (what is open stays open); none of them is rebuilt and read again for it. -->
         <activity
             android:name=".ImageViewerActivity"
             android:exported="false"
@@ -165,12 +198,14 @@
             android:name=".TextViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
-            android:autoRemoveFromRecents="true" />
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
         <activity
             android:name=".LargeTextActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
-            android:autoRemoveFromRecents="true" />
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
         <!-- 3D models. Orientation changes are handled in the activity so the 3D scene is not rebuilt (and the model not read again) on a turn. -->
         <activity
             android:name=".ModelViewerActivity"
@@ -183,7 +218,8 @@
             android:name=".HtmlViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
-            android:autoRemoveFromRecents="true" />
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
         <activity
             android:name=".PdfViewerActivity"
             android:exported="false"
@@ -214,12 +250,14 @@
             android:name=".ZipViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
-            android:autoRemoveFromRecents="true" />
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
         <activity
             android:name=".SevenZViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
-            android:autoRemoveFromRecents="true" />
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
         <activity
             android:name=".CbzViewerActivity"
             android:exported="false"
@@ -230,7 +268,8 @@
             android:name=".DocumentViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
-            android:autoRemoveFromRecents="true" />
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
         <activity
             android:name=".OfficeViewerActivity"
             android:exported="false"
@@ -241,7 +280,8 @@
             android:name=".HexViewerActivity"
             android:exported="false"
             android:documentLaunchMode="intoExisting"
-            android:autoRemoveFromRecents="true" />
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
 
         <service
             android:name=".PlaybackService"

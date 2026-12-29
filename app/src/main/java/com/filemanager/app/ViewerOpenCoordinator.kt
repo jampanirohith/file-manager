@@ -82,12 +82,12 @@ object ViewerOpenCoordinator {
      * With [systemChoice] the file is handed to Android's own "Open with" (see [systemChoiceIntent]) and File Manager's viewer is only
      * used when nothing else can take the file, so a file never opens inside this app without the person having been able to pick.
      */
-    fun openLocal(activity: Activity, files: List<File>, start: Int, onFailure: (String) -> Unit, systemChoice: Boolean = false) {
+    fun openLocal(activity: Activity, files: List<File>, start: Int, onFailure: (String) -> Unit, systemChoice: Boolean = false, onDone: (() -> Unit)? = null) {
         Thread({
             try {
                 val chosen = files[start]
                 // An app package goes to the phone's installer (with the "install unknown apps" switch asked for when it is still off), never to a viewer.
-                if (ApkInstaller.isApk(chosen.name)) { ApkInstaller.open(activity, chosen, onFailure); return@Thread }
+                if (ApkInstaller.isApk(chosen.name)) { ApkInstaller.open(activity, chosen, onFailure); activity.runOnUiThread { onDone?.invoke() }; return@Thread }
                 val first = route(activity, uriFor(activity, chosen), null)
                 val (group, at) = collectionFor(files, start, first.type)
                 val intent = if (group.size > 1) {
@@ -95,10 +95,13 @@ object ViewerOpenCoordinator {
                 } else first.intent
                 val system = if (systemChoice) systemChoiceIntent(group.map { uriFor(activity, it) }, at, first.name, FileTypeDetector.mimeForName(first.name)) else null
                 Log.i(TAG, "File manager open name=${Redact.name(first.name)}, detected=${first.type}, probeMs=${first.probeMs}, group=${group.size}, systemChoice=$systemChoice")
-                activity.runOnUiThread { if (!activity.isFinishing && !activity.isDestroyed) startViewer(activity, system, intent, onFailure) }
+                activity.runOnUiThread {
+                    if (!activity.isFinishing && !activity.isDestroyed) startViewer(activity, system, intent, onFailure)
+                    onDone?.invoke()
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "File manager open failed: ${Redact.error(e)}")
-                activity.runOnUiThread { onFailure("Couldn't open this file") }
+                activity.runOnUiThread { onFailure("Couldn't open this file"); onDone?.invoke() }
             }
         }, "uv-open").start()
     }
