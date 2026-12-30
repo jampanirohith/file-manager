@@ -1,1 +1,2 @@
-files/file-manager.apk filter=lfs diff=lfs merge=lfs -text
+files/PersonalServer.apk filter=lfs diff=lfs merge=lfs -text
+files/PersonalServer-Setup.exe filter=lfs diff=lfs merge=lfs -text

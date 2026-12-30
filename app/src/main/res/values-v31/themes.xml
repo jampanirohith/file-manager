@@ -1,7 +1,0 @@
-<resources>
-    <!-- Android 12+: blur whatever is behind a dialog (ignored on devices without window blur). -->
-    <style name="Theme.FileManager.Dialog" parent="Base.Theme.FileManager.Dialog">
-        <item name="android:windowBlurBehindEnabled">true</item>
-        <item name="android:windowBlurBehindRadius">28dp</item>
-    </style>
-</resources>

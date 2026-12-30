@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.17763.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>PersonalServer</AssemblyName>
+    <RootNamespace>PersonalServer.App</RootNamespace>
+    <StartupObject>PersonalServer.App.Program</StartupObject>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- real Windows cultures for dates and numbers on screen (the shared build file turns this on for the portable projects so they run on any machine) -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\app.ico" LogicalName="app.ico" />
+    <ProjectReference Include="..\PersonalServer.Core\PersonalServer.Core.csproj" />
+    <ProjectReference Include="..\PersonalServer.Windows\PersonalServer.Windows.csproj" />
+    <ProjectReference Include="..\PersonalServer.Filesystem\PersonalServer.Filesystem.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The LIGHT appearance. It is the same design as the dark one, drawn on white: flat surfaces with a hairline edge, no gradient
+         sheen, and ONE green accent. The accent is darker than the dark theme's bright green (#0DDC96) because that green cannot be read
+         as text or as an icon on white or on the light grey cards; white labels on it pass 4.5:1 (see ThemeChoiceTest).
+         Android picks this file when the app is in day mode (Settings, Appearance: Light, or System while the phone is light) and
+         values/colors.xml (the dark palette) otherwise, so the two tables must define the same names. -->
+    <color name="uv_background">#FFFFFF</color>
+    <color name="uv_surface">#FFFFFF</color>
+    <color name="uv_surface_raised">#F1F3F4</color>
+    <color name="uv_surface_high">#E6E9EB</color>
+    <color name="uv_stage">#F7F8F9</color>
+    <color name="uv_pdf_backdrop">#E3E6E8</color>
+    <color name="uv_bar">#FFFFFF</color>
+    <color name="uv_glass_stroke">#14000000</color>
+    <color name="uv_glass_stroke_raised">#1A000000</color>
+    <color name="uv_hairline">#14000000</color>
+    <color name="uv_glass_top">#0A000000</color>
+    <color name="uv_glass_bottom">#0A000000</color>
+    <color name="uv_glass_top_raised">#10000000</color>
+    <color name="uv_glass_bottom_raised">#10000000</color>
+    <color name="uv_pill_fill">#14000000</color>
+    <color name="uv_ripple">#1F000000</color>
+    <color name="uv_seek_rail">#33000000</color>
+    <color name="uv_menu_surface">#FFFFFFFF</color>
+    <color name="uv_primary">#007A52</color>
+    <color name="uv_on_primary">#FFFFFF</color>
+    <color name="uv_primary_container">#CFF5E6</color>
+    <color name="uv_secondary">#007A52</color>
+    <color name="uv_on_secondary">#FFFFFF</color>
+    <color name="uv_secondary_container">#CFF5E6</color>
+    <color name="uv_tertiary">#00694A</color>
+    <color name="uv_on_surface">#1A1C1B</color>
+    <color name="uv_on_surface_variant">#5C605E</color>
+    <color name="uv_on_surface_tertiary">#666A68</color>
+    <color name="uv_outline">#C4C7C6</color>
+    <color name="uv_outline_variant">#E1E3E2</color>
+    <color name="uv_link">#00704A</color>
+    <color name="uv_selection">#3300875A</color>
+    <color name="uv_error">#B3261E</color>
+    <color name="uv_on_error">#FFFFFF</color>
+    <color name="uv_error_container">#F9DEDC</color>
+    <color name="uv_on_error_container">#410E0B</color>
+    <color name="uv_gradient_start">#007A52</color>
+    <color name="uv_gradient_end">#00875A</color>
+    <color name="uv_code_gutter">#F1F3F4</color>
+    <color name="uv_table_header">#F1F3F4</color>
+    <color name="uv_table_hit">#CFF5E6</color>
+    <color name="uv_quote">#6600875A</color>
+    <color name="uv_inline_code_bg">#1F00875A</color>
+    <color name="uv_search_hit">#66FFC107</color>
+
+    <color name="uv_glass_float">#F2FFFFFF</color>
+    <color name="uv_glass_panel">#FFFFFFFF</color>
+    <color name="uv_glass_sheen_top">#00FFFFFF</color>
+    <color name="uv_glass_sheen_bottom">#00FFFFFF</color>
+
+    <color name="uv_nav_bar">#F6F8F8</color>
+    <color name="uv_nav_inactive">#5C605E</color>
+    <color name="uv_progress_track">#D5D9D8</color>
+    <color name="uv_divider">#E1E3E2</color>
+    <color name="uv_chevron">#9AA09E</color>
+</resources>

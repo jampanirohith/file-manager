@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Personal Server</string>
+    <!-- The two entries Personal Server adds to Android's share sheet. -->
+    <string name="share_view_label">View in Personal Server</string>
+    <string name="share_save_label">Save to Personal Server</string>
+    <string name="playback_notification_channel">Personal Server playback</string>
+    <string name="widget_quick_access_label">Quick access</string>
+    <string name="widget_quick_access_title">Quick access</string>
+    <string name="widget_quick_access_description">Files, folders and storages you chose, one tap away</string>
+    <string name="widget_quick_access_empty">Nothing here yet. In Personal Server, select a file or folder, open More and choose Add to widget.</string>
+</resources>

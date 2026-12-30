@@ -1,5 +1,0 @@
-# Baseline profile: tells Android to compile this app's own code ahead of time instead of interpreting it on first use.
-# It was not recorded on a phone (none was available), so it covers every class and method of the app instead of only the ones a launch uses.
-# Android applies it the first time the app has run and the phone is idle and charging; after that the app opens and scrolls faster.
-HSPLcom/filemanager/app/**;->**(**)**
-Lcom/filemanager/app/**;
