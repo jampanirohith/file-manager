@@ -39,7 +39,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.locks.ReentrantLock
 
-/** Where other devices on the network can be found. The Android implementation uses NSD (mDNS); tests use a fixed table. */
+/** Finds other devices on the local network. */
 interface EndpointDirectory {
     /** The addresses known for a paired device right now (found on the network, or remembered from last time). */
     fun lookup(deviceId: String): List<Endpoint>
@@ -76,7 +76,7 @@ class SyncSummary(val results: List<DeviceSyncResult>, val skippedBecauseBusy: B
 /**
  * Everything about other devices in one place: who is paired, whether they can be reached, hosting for them, pairing, Common Storage
  * sync, and keeping the storage registry in step. It holds no Android types; the app supplies key storage, address discovery and the
- * Common Storage folder, and tests supply fakes, so the behaviour that matters is covered by plain unit tests over a real loopback.
+ * Common Storage folder.
  */
 class DeviceHub(
     val signer: Signer,
@@ -190,7 +190,7 @@ class DeviceHub(
      */
     private fun wantsHost(): Boolean = available || pairing != null || (networkAllowed && keepsSyncing) || (appVisible && trust.all().isNotEmpty())
 
-    /** Set by the app: false while the local-network permission is missing, so nothing listens that nobody could reach. Always true in tests. */
+    /** False while the local-network permission is missing. */
     @Volatile var networkAllowed: Boolean = true
         set(v) { field = v; updateHosting() }
 

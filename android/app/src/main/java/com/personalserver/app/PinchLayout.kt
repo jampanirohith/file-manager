@@ -58,7 +58,7 @@ class PinchLayout(
         addView(child, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
-    /** True while two fingers are scaling. Exposed for tests and for children that must not react to touches meanwhile. */
+    /** True while two fingers are scaling. */
     val isPinching: Boolean get() = pinching
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {

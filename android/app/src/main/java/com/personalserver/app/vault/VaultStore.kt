@@ -15,7 +15,7 @@ import java.io.IOException
  * 2. The recovery code: shown once when the vault is made. It is only needed when Android has destroyed the Keystore key, which it does
  *    when the screen lock is removed or the phone is reset.
  *
- * The Keystore part is passed in as functions ([VaultDeviceKey] on the phone, a stand-in in unit tests), so this class is plain files and
+ * The Keystore part is passed in as functions ([VaultDeviceKey] on the phone), so this class uses plain files and
  * runs on the JVM. [iterations] is the PBKDF2 cost of the recovery code; it is stored with the vault.
  */
 class VaultStore(val dir: File, private val iterations: Int = VaultCrypto.Recovery.ITERATIONS) {

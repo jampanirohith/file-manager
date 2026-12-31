@@ -38,7 +38,7 @@ public sealed class MemoryTrustStore : ITrustStore
     public void Remove(string deviceId) => _map.TryRemove(deviceId, out _);
 }
 
-/// <summary>The Android tab-separated text form (one device per line). Used by tests and for interop checks; the Windows app stores devices in SQLite.</summary>
+/// <summary>Reads and writes Android's tab-separated device format.</summary>
 public static class TrustCodec
 {
     public static string Encode(IEnumerable<TrustedDevice> devices) => string.Join("\n", devices.Select(d => string.Join("\t",

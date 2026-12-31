@@ -10,7 +10,7 @@ import java.util.UUID
  * (`cache/share-in/<batch>/`), because the right to read them ends when the sharing screen closes. The second half is the normal
  * Browse screen in move mode, where the person picks the storage and the folder; the move empties the batch folder.
  *
- * Plain [File]s and streams only, so the rules run in JVM unit tests.
+ * Uses plain [File]s and streams.
  */
 object ShareStaging {
 

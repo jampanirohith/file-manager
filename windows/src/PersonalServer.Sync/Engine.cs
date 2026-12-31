@@ -15,7 +15,7 @@ public interface IRecycler
     bool Recycle(string fullPath);
 }
 
-/// <summary>For tests and non-Windows runs: moves the item into a bin folder.</summary>
+/// <summary>Moves the item into a bin folder.</summary>
 public sealed class FolderRecycler : IRecycler
 {
     private readonly string _bin;

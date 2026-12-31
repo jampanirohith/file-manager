@@ -10,7 +10,7 @@ public class ChannelException : IOException
     public ChannelException(string message, Exception? inner = null) : base(message, inner) { }
 }
 
-/// <summary>Any two-way byte pipe: a TCP socket or two in-memory pipes in tests.</summary>
+/// <summary>A two-way byte pipe used by the secure channel.</summary>
 public interface IDuplex : IDisposable
 {
     Stream Input { get; }

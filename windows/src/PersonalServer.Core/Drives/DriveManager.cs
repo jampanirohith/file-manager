@@ -4,7 +4,7 @@ using PersonalServer.Protocol;
 
 namespace PersonalServer.Core.Drives;
 
-/// <summary>Puts a <see cref="RemoteVolume"/> on a drive letter. The Windows implementation uses WinFsp; tests use a fake.</summary>
+/// <summary>Puts a <see cref="RemoteVolume"/> on a drive letter.</summary>
 public interface IDriveMounter
 {
     /// <summary>Null when drives can be mounted, otherwise a sentence saying what is missing (for example that WinFsp isn't installed).</summary>
@@ -37,7 +37,7 @@ public sealed class DriveManager : IDisposable
     private sealed class Mounted { public RemoteVolume Volume = null!; public IDisposable Drive = null!; public char Letter; public string Name = ""; public string Kind = ""; public string? Share; }
 
     /// <param name="background">When true, a change somewhere in the app never mounts or unmounts on the thread that reported it: the work is handed to one background worker.
-    /// (The app uses true: a window that reported a change must never wait for Windows to finish mounting a drive. Tests use false and call <see cref="Reconcile"/> themselves.)</param>
+/// </param>
     public DriveManager(Hub.Hub hub, DriveLetterAllocator letters, IDriveMounter mounter, string stagingRoot, Func<long>? clock = null, bool background = false)
     {
         _hub = hub; _letters = letters; _mounter = mounter; _stagingRoot = stagingRoot; _clock = clock ?? Pairing.NowMs; _background = background;

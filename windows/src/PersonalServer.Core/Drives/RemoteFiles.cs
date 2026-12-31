@@ -123,11 +123,11 @@ public sealed class RpcRemoteFiles : IRemoteFiles
     }
 }
 
-/// <summary>Calls an <see cref="IHostFiles"/> directly. Used by tests to exercise the drive logic against the same code Android and Windows hosts run, without a network.</summary>
+/// <summary>Calls an <see cref="IHostFiles"/> implementation directly.</summary>
 public sealed class HostRemoteFiles : IRemoteFiles
 {
     private readonly IHostFiles _files; private readonly Func<bool> _mayChange;
-    public HostRemoteFiles(IHostFiles files, string deviceName = "Test device", Func<bool>? mayChange = null) { _files = files; DeviceName = deviceName; _mayChange = mayChange ?? (() => true); }
+    public HostRemoteFiles(IHostFiles files, string deviceName = "Device", Func<bool>? mayChange = null) { _files = files; DeviceName = deviceName; _mayChange = mayChange ?? (() => true); }
     public string DeviceName { get; }
     public Func<string, StorageException?>? Fault { get; set; }
 

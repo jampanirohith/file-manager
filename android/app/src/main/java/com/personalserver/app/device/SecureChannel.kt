@@ -23,7 +23,7 @@ import javax.crypto.spec.SecretKeySpec
 /** The connection failed, was refused by the other side, or a message did not authenticate. Always means "close this connection". */
 class ChannelException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
-/** Any two-way byte pipe: a TCP socket, a Nearby stream pair, or two in-memory pipes in tests. */
+/** Any two-way byte pipe, such as a TCP socket or Nearby stream pair. */
 interface Duplex : Closeable {
     val input: InputStream
     val output: OutputStream
@@ -35,7 +35,7 @@ class SocketDuplex(private val socket: Socket) : Duplex {
     override fun close() { try { socket.close() } catch (_: IOException) { } }
 }
 
-/** Signs with the device's long-term identity key. The Android implementation keeps the key inside the Android Keystore; tests use a software key. */
+/** Signs data with the device's long-term identity key. */
 interface Signer {
     /** X.509 / SubjectPublicKeyInfo encoding of the P-256 public key. */
     val publicKey: ByteArray

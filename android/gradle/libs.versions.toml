@@ -3,9 +3,6 @@ agp = "9.4.1"
 appcompat = "1.7.0"
 coreKtx = "1.15.0"
 material = "1.12.0"
-junit = "4.13.2"
-androidxJunit = "1.2.1"
-espresso = "3.6.1"
 # 7z browsing. Commons Compress 1.28.0 is the current stable release; its LZMA/LZMA2 decoder needs XZ for Java, which it only
 # declares as optional, so it is added explicitly (1.12 fixes a 1.10/1.11 encoder bug; the decoder is what this app uses).
 commonsCompress = "1.28.0"
@@ -18,8 +15,5 @@ android-application = { id = "com.android.application", version.ref = "agp" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
-junit = { group = "junit", name = "junit", version.ref = "junit" }
-androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxJunit" }
-androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espresso" }
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }

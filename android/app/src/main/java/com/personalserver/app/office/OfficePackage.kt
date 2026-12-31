@@ -1,6 +1,6 @@
 package com.personalserver.app.office
 
-/** Read access to the parts of an OOXML / ODF zip package. Implemented over the app's ZipArchive on Android and java.util.zip in tests. */
+/** Read access to the parts of an OOXML / ODF zip package. */
 interface OfficePackage {
     fun has(name: String): Boolean
     /** Part bytes, or null when missing / larger than [maxBytes]. */

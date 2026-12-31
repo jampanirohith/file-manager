@@ -232,7 +232,7 @@ object FileClassifier {
     }
 
     /**
-     * Whole decision in one call (used by tests and by [FileTypeDetector]).
+     * Returns the file type detected from its name and contents.
      * [probe] is only consulted when name and MIME do not decide.
      */
     fun classify(fileName: String?, mimeHints: List<String?>, probe: () -> Pair<ByteArray, List<String>?>?): FileType {

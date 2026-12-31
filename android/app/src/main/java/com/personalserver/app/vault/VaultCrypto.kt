@@ -18,7 +18,7 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * The cryptography of the private vault, in plain Java crypto so it runs the same in unit tests and on the phone.
+ * Encrypts and decrypts private vault data using Java cryptography APIs.
  *
  * - The password is never used directly: PBKDF2-HMAC-SHA256 turns it (with a random salt and a few hundred thousand rounds) into a key
  *   that only unwraps the vault's random 256-bit master key. Changing the password re-wraps the master key; no file is re-encrypted.

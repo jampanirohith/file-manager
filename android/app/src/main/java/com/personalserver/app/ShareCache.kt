@@ -16,7 +16,7 @@ import java.util.UUID
  * folder, and an existing copy is only reused when it is complete. Copies are written to a `.part` file and renamed into place,
  * so another app can never read half a file. Folders that were not used for a day are removed by [cleanup].
  *
- * The file-level functions take plain [File]s so the rules run in JVM unit tests.
+ * The file-level functions operate on plain [File]s.
  */
 object ShareCache {
 

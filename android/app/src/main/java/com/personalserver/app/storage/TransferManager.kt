@@ -45,7 +45,7 @@ private const val PROGRESS_INTERVAL_MS = 200L
 
 /**
  * Runs copy / move / delete jobs one after another on a background thread and tells listeners about every change.
- * Listeners are called on the thread given as [notify] (the main thread in the app, direct in tests).
+ * Listeners are called on the thread given as [notify].
  */
 class TransferManager(
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "uv-transfers").apply { isDaemon = true } },

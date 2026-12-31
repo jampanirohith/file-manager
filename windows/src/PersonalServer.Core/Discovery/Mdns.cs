@@ -8,7 +8,7 @@ namespace PersonalServer.Core.Discovery;
 /// <summary>A packet received on one network interface. <see cref="LocalAddress"/> is this computer's address on that interface.</summary>
 public sealed record MdnsPacket(byte[] Data, IPEndPoint From, IPAddress LocalAddress);
 
-/// <summary>Sends and receives multicast DNS packets. The real one is <see cref="UdpMdnsTransport"/>; tests use an in-memory network.</summary>
+/// <summary>Sends and receives multicast DNS packets.</summary>
 public interface IMdnsTransport : IDisposable
 {
     event Action<MdnsPacket>? Received;

@@ -27,8 +27,6 @@ import java.io.File
  * Personal Server never shows the inside of an APK itself: an APK that another app hands to Personal Server is passed on to the installer
  * (see MainActivity).
  *
- * [isApk], [installerFor] (the choice among the activities that answer) and [installIntent] are plain functions with unit tests; the Settings
- * round trip is on-device behaviour.
  */
 object ApkInstaller {
     private const val TAG = "PersonalServerApk"

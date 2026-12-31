@@ -39,7 +39,7 @@ public static class DriveNames
 /// <summary>Where the pictures come from: the path of an .ico file for a kind, or null when there is none.</summary>
 public interface IDriveIcons { string? PathFor(string kind); }
 
-/// <summary>The few registry-like operations the drive style needs. Keys are relative to the current user's hive. Windows uses the registry; tests use memory.</summary>
+/// <summary>Registry operations used to configure drive styles.</summary>
 public interface IShellStore
 {
     string? GetValue(string key, string name);

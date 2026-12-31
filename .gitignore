@@ -1,0 +1,23 @@
+# IDE files
+.idea/
+.vs/
+*.user
+*.suo
+
+# Build output
+**/build/
+**/bin/
+**/obj/
+**/dist/
+**/.gradle/
+**/.kotlin/
+
+# Local configuration
+**/local.properties
+*.keystore
+*.jks
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
